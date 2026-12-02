@@ -179,10 +179,12 @@ export interface AuditResult {
   signals: Signal[];
   /** Present only when layout capture was requested (cross-engine comparison). */
   layout?: LayoutFrame[];
+  /** Reality check: did the page actually render something? */
+  page: { elements: number; textLength: number; stylesheets: number; rendered: boolean };
 }
 
 export interface Signal {
-  kind: "console-error" | "layout-shift" | "flash" | "page-error" | "note";
+  kind: "console-error" | "layout-shift" | "flash" | "page-error" | "note" | "page-not-rendered";
   message: string;
   element?: ElementRef | null;
   atMs?: number;

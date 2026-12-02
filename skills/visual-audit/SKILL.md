@@ -77,6 +77,9 @@ manager:
 http://localhost:6006/iframe.html?id=<story-id>&viewMode=story
 ```
 
+Use `localhost`, not `127.0.0.1`: Storybook's dev server rejects hosts outside `allowedHosts`,
+and the failure mode is an empty story that looks exactly like a clean page.
+
 Get ids from `http://localhost:6006/index.json`. For a sweep, pass them as `routes` (or a
 `--routes-file` JSON array) instead of crawling — Storybook does not link stories with `<a>`.
 

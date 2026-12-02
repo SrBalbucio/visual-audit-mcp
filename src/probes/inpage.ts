@@ -35,6 +35,9 @@ export interface CollectorOutput {
     viewportHeight: number;
     docScrollWidth: number;
     docClientWidth: number;
+    /** Visible text length: ~0 means the app did not mount. */
+    textLength: number;
+    stylesheets: number;
   };
 }
 
@@ -1100,6 +1103,14 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
       viewportHeight: vh,
       docScrollWidth: doc.scrollWidth,
       docClientWidth: doc.clientWidth,
+      textLength: (document.body.innerText || "").trim().length,
+      stylesheets: Array.from(document.styleSheets).filter((sheet) => {
+        try {
+          return Boolean(sheet.cssRules);
+        } catch {
+          return true; // cross-origin: present but unreadable
+        }
+      }).length,
     },
   };
 }

@@ -449,6 +449,21 @@ async function main(): Promise<void> {
     assert.equal(shared?.instances, 4, `instances = ${shared?.instances}`);
   });
 
+  // -------------------------------------------------------- empty page guard
+  const emptyRun = await runAudit(config, {
+    url: path.join(root, "fixtures", "empty.html"),
+    mode: "fast",
+    viewports: [vp(1024)],
+  });
+
+  check("an empty page is reported as not rendered, not as clean", () => {
+    assert.equal(emptyRun.page.rendered, false, JSON.stringify(emptyRun.page));
+    const signal = emptyRun.signals.find((sig) => sig.kind === "page-not-rendered");
+    assert.ok(signal, `signals: ${emptyRun.signals.map((sig) => sig.kind).join(", ") || "none"}`);
+    assert.match(signal?.message ?? "", /does NOT mean the UI is clean/);
+    assert.equal(emptyRun.findings.length, 0);
+  });
+
   // --------------------------------------------------------- production guard
   check("artifact scan catches attributes that reached a build", () => {
     const dist = path.join(tmp, "dist");

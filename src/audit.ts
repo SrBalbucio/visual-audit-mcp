@@ -164,6 +164,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
   const entries: RawEntry[] = [];
   const layout: LayoutFrame[] = [];
   let elementsScanned = 0;
+  let pageInfo = { textLength: 0, stylesheets: 0 };
 
   for (const condition of conditions) {
     const rules = resolveRules(condition, options.rules);
@@ -197,6 +198,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
 
         const result = await page.evaluate(collectInPage, collectorOptions);
         elementsScanned = Math.max(elementsScanned, result.meta.elementsScanned);
+        pageInfo = { textLength: result.meta.textLength, stylesheets: result.meta.stylesheets };
         if (pass === 1 && result.layout) {
           layout.push({ viewport: viewport.label, condition, items: result.layout });
         }
@@ -237,6 +239,29 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
       kind: "flash",
       message: `Element <${flash.tag}> appeared and was removed within 500ms: "${flash.text}"`,
       atMs: flash.at,
+    });
+  }
+
+  // A page that rendered nothing produces zero findings, which reads exactly
+  // like a clean page. That is the most dangerous output this server can give,
+  // so it is called out explicitly.
+  // A thrown error plus almost no text means the component died during render.
+  // A thrown error WITH content means something else failed (analytics, a
+  // secondary fetch) and the UI is still there — that must not be flagged.
+  const threw = pageErrors.length > 0;
+  const rendered =
+    elementsScanned >= 5 &&
+    pageInfo.stylesheets > 0 &&
+    pageInfo.textLength >= 10 &&
+    !(threw && pageInfo.textLength < 200);
+  if (!rendered) {
+    signals.push({
+      kind: "page-not-rendered",
+      message:
+        `The page rendered almost nothing (${elementsScanned} elements, ${pageInfo.textLength} chars of visible ` +
+        `text, ${pageInfo.stylesheets} stylesheet(s)). This usually means a missing stylesheet, an auth redirect, ` +
+        `a broken story, or a component that threw during render. An empty findings list here does NOT mean the ` +
+        `UI is clean — check the URL and the console before concluding anything.`,
     });
   }
 
@@ -281,6 +306,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     stats,
     signals,
     elementsScanned,
+    page: { elements: elementsScanned, textLength: pageInfo.textLength, stylesheets: pageInfo.stylesheets, rendered },
     layout: options.captureLayout ? layout : undefined,
   };
 

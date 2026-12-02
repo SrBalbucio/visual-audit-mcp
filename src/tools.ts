@@ -68,6 +68,7 @@ function toIndex(result: AuditResult): unknown {
     viewports: result.viewports.map((v) => `${v.width}x${v.height}`),
     breakpoints: result.breakpoints,
     stats: result.stats,
+    page: result.page,
     signals: result.signals,
     findings: result.findings.map((f) => ({
       id: f.id,
