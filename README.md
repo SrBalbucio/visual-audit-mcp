@@ -23,6 +23,25 @@ com evidência numérica e uma pergunta. A pergunta é o produto: é o que forç
 - Não é um runner de teste visual com baseline (Percy/Chromatic/BackstopJS). Não precisa de "aprovado".
 - Não é um linter de acessibilidade. `axe-core` já existe e é melhor nisso.
 
+## Escopo da 1.0
+
+**Prometido**
+
+- 10 tools, 16 regras, 3 condições de renderização, 3 engines.
+- Determinismo: `unstable: 0` nas fixtures, e duas execuções iguais devolvem ids idênticos.
+- Findings são observações; nenhuma regra declara sozinha que algo é bug.
+- Supressão nunca chega em produção: plugin Babel remove, guard de build falha, e há teste para os dois.
+- Crawl agrega defeitos entre rotas; `compare` separa divergência de layout do ruído de engine.
+- Página que não renderizou nunca é reportada como limpa (`page-not-rendered`).
+
+**Fora de escopo (fica para 1.1+)**
+
+- Oclusão por overlay fixo verificada com scroll (hoje é `info`, não `critical`).
+- Firefox sem CDP: funciona, mas sem `arquivo:linha` e sem leitura de stylesheet cross-origin.
+- Crawl de SPA por `pushState` sem `<a href>` — use `routes`.
+- Baseline temporal (diff da mesma engine ao longo do tempo).
+- `visual_apply` que vence `!important` (hoje avisa que a declaração não teve efeito).
+
 ## Como funciona
 
 ```
@@ -86,6 +105,21 @@ O servidor lê `visual-audit.config.json` procurando do CWD para cima. Copie o e
 ```bash
 cp visual-audit.config.example.json visual-audit.config.json
 ```
+
+## CLI (sem cliente MCP)
+
+Útil para testar antes de plugar no agente, ou em CI:
+
+```bash
+npx visual-audit-mcp --doctor                      # browser, config, URL, supressões, artefatos
+npx visual-audit-mcp --audit  <url> [--deep] [--engine=webkit]
+npx visual-audit-mcp --crawl  <url> [--dry-run] [--max-routes=15] [--concurrency=3]
+npx visual-audit-mcp --crawl  <url> --routes-file=routes.json
+npx visual-audit-mcp --compare <url> [--against=webkit]
+npx visual-audit-mcp --version
+```
+
+`--doctor --artifacts=dist` é a checagem antes de subir: falha se atributo de auditoria sobrou no build.
 
 ## Tools
 

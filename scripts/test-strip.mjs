@@ -1,14 +1,14 @@
 /**
  * Proves the production guarantee, mechanically.
  *
- *   node plugins/test-strip.mjs
+ *   node scripts/test-strip.mjs
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { transformSync } from "@babel/core";
 
 const require = createRequire(import.meta.url);
-const plugin = require("./strip-visual-ok.cjs");
+const plugin = require("../plugins/strip-visual-ok.cjs");
 
 const INPUT = `
 const A = () => (

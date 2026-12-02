@@ -461,7 +461,9 @@ export function registerTools(server: McpServer, state: ServerState): void {
       description:
         "Renders the same page in two engines (default chromium vs webkit) and reports where they differ. " +
         "Two kinds of evidence: layout divergence per element (size, line count, position) and findings that " +
-        "exist in only one engine. Divergences are classified so you are not buried in consequences: " +
+        "exist in only one engine. Native controls and monospace metrics are counted but not listed unless you " +
+        "pass includeNoise:true — they differ in every engine and are not actionable. " +
+        "Divergences are classified so you are not buried in consequences: " +
         '"root" = the element whose size or wrapping changed with no changed descendant (the likely cause), ' +
         '"propagated" = changed because a descendant changed, "shifted" = position only, mostly the vertical ' +
         'cascade (summarised, not listed), "missing" = present in one engine only. ' +
@@ -488,6 +490,13 @@ export function registerTools(server: McpServer, state: ServerState): void {
           .max(50)
           .optional()
           .describe("Minimum size/position delta to report. Default 2px. Lower catches subpixel drift, and more noise."),
+        includeNoise: z
+          .boolean()
+          .optional()
+          .describe(
+            "Also list font-metric and native-control divergences. Default false: they are real but never " +
+              "actionable, and they outnumber actual layout bugs. The summary always reports their counts.",
+          ),
         maxDivergences: z.number().int().min(1).max(200).optional().describe("Cap on layout divergences. Default 40."),
       },
     },
@@ -501,6 +510,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
           rules: args.rules,
           thresholdPx: args.thresholdPx,
           maxDivergences: args.maxDivergences,
+          includeNoise: args.includeNoise,
         });
         return { content: [json(result)] };
       } catch (err) {

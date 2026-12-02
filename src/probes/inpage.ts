@@ -1098,6 +1098,8 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
         walker = parent;
       }
 
+      const MONO_RE = /mono|consolas|courier|menlo|monaco|fira|jetbrains|source code|ibm plex|cascadia|lucida console/i;
+
       layout.push({
         selector: selectorOf(el),
         path: pathParts.join("/"),
@@ -1107,6 +1109,7 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
         clientWidth: node.clientWidth ?? 0,
         clientHeight: node.clientHeight ?? 0,
         lineCount,
+        mono: MONO_RE.test(styleOf(el).fontFamily || ""),
       });
     }
   }

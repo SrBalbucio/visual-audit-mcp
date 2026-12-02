@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadConfig } from "./config.js";
@@ -7,6 +8,7 @@ import { registerTools, type ServerState } from "./tools.js";
 import { runAudit } from "./audit.js";
 import { crawl } from "./crawl.js";
 import { compareEngines } from "./compare.js";
+import { runDoctor } from "./doctor.js";
 import type { EngineId } from "./types.js";
 import { disposeBrowser } from "./driver/session.js";
 import { SERVER_NAME, VERSION } from "./version.js";
@@ -45,6 +47,22 @@ async function main(): Promise<void> {
     await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
     process.exit(0);
   };
+
+  if (flag("--version")) {
+    process.stdout.write(`visual-audit ${VERSION}
+`);
+    process.exit(0);
+  }
+
+  if (flag("--doctor")) {
+    write(
+      await runDoctor(config, source, {
+        artifactsDir: value("--artifacts") ?? null,
+        url: value("--doctor-url") ?? null,
+      }),
+    );
+    return finish();
+  }
 
   if (flag("--audit")) {
     const url = value("--audit");
@@ -119,7 +137,16 @@ async function main(): Promise<void> {
   });
 }
 
-void main().catch((err) => {
-  log(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
-  process.exit(1);
-});
+// Only start when executed, never when imported. Without this guard, a
+// programmatic `import("visual-audit-mcp")` starts an MCP server on stdio.
+const invokedDirectly =
+  process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url;
+
+if (invokedDirectly) {
+  void main().catch((err) => {
+    log(`fatal: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    process.exit(1);
+  });
+}
+
+export { main };

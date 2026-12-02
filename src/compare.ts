@@ -20,6 +20,25 @@ import { runAudit } from "./audit.js";
  * Position-only shifts are summarised, not listed, because they are noise.
  */
 
+/**
+ * Not every divergence is a layout bug.
+ *
+ * Native controls come from a UA stylesheet that no two engines share, and
+ * monospace fonts resolve to different faces with different metrics. Both are
+ * real rendering differences and neither is actionable — they are the noise
+ * floor of any cross-engine comparison. Reporting them next to a genuine flex
+ * bug teaches the reader to skim.
+ */
+export type DivergenceClass = "layout" | "native-control" | "font-metric";
+
+const NATIVE_CONTROL_TAGS = new Set(["input", "select", "textarea", "button", "option", "optgroup", "progress", "meter"]);
+
+function classifyDivergence(item: LayoutItem): DivergenceClass {
+  if (item.mono) return "font-metric";
+  if (NATIVE_CONTROL_TAGS.has(item.tag)) return "native-control";
+  return "layout";
+}
+
 export interface CompareOptions {
   url: string;
   engines?: EngineId[];
@@ -30,6 +49,8 @@ export interface CompareOptions {
   thresholdPx?: number;
   maxDivergences?: number;
   maxFindings?: number;
+  /** Include font-metric and native-control divergences. Default false. */
+  includeNoise?: boolean;
 }
 
 export interface LayoutDivergence {
@@ -47,6 +68,7 @@ export interface LayoutDivergence {
   conditions: ConditionId[];
   delta: { dx: number; dy: number; dw: number; dh: number; lines: number };
   kind: "root" | "propagated" | "shifted" | "missing";
+  class: DivergenceClass;
   /** Nearest diverging ancestor, for shifted/propagated entries. */
   causedBy: string | null;
   score: number;
@@ -72,6 +94,10 @@ export interface CompareResult {
     propagated: number;
     shifted: number;
     missing: number;
+    /** Every merged divergence, including the filtered ones. */
+    byClass: Record<DivergenceClass, number>;
+    /** Divergences hidden from layoutDivergences by default. */
+    hidden: { "native-control": number; "font-metric": number };
     findingsOnlyInBaseline: number;
     findingsOnlyInTarget: number;
     sharedFindings: number;
@@ -195,6 +221,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
           condition,
           delta: { dx: 0, dy: 0, dw: 0, dh: 0, lines: 0 },
           kind: "missing",
+          class: classifyDivergence(item),
           causedBy: null,
           score: 50,
         });
@@ -224,6 +251,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
           condition,
           delta: { dx, dy, dw, dh, lines },
           kind: hasDivergentDescendant ? "propagated" : "root",
+          class: classifyDivergence(item),
           causedBy: null,
           score: Math.max(Math.abs(dw), Math.abs(dh)) + Math.abs(lines) * 6,
         });
@@ -244,6 +272,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
         condition,
         delta: { dx, dy, dw, dh, lines },
         kind: "shifted",
+        class: classifyDivergence(item),
         causedBy: causedByPath ? baseMap.get(causedByPath)?.selector ?? null : null,
         score: Math.max(Math.abs(dx), Math.abs(dy)),
       });
@@ -260,6 +289,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
         condition,
         delta: { dx: 0, dy: 0, dw: 0, dh: 0, lines: 0 },
         kind: "missing",
+        class: classifyDivergence(item),
         causedBy: null,
         score: 50,
       });
@@ -309,14 +339,26 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
   }));
   merged.sort((a, b) => order[a.kind] - order[b.kind] || b.score - a.score);
 
-  const roots = merged.filter((d) => d.kind === "root").length;
-  const propagated = merged.filter((d) => d.kind === "propagated").length;
-  const shifted = merged.filter((d) => d.kind === "shifted").length;
-  const missing = merged.filter((d) => d.kind === "missing").length;
+  const byClass: Record<DivergenceClass, number> = { layout: 0, "native-control": 0, "font-metric": 0 };
+  for (const entry of merged) byClass[entry.class] += 1;
+
+  const includeNoise = options.includeNoise === true;
+  const visible = includeNoise ? merged : merged.filter((d) => d.class === "layout");
+  const hidden = {
+    "native-control": byClass["native-control"],
+    "font-metric": byClass["font-metric"],
+  };
+
+  // Counts describe what is actually listed, so the summary never disagrees
+  // with the array next to it. byClass carries the full picture.
+  const roots = visible.filter((d) => d.kind === "root").length;
+  const propagated = visible.filter((d) => d.kind === "propagated").length;
+  const shifted = visible.filter((d) => d.kind === "shifted").length;
+  const missing = visible.filter((d) => d.kind === "missing").length;
 
   const kept: LayoutDivergence[] = [];
   let shiftedKept = 0;
-  for (const d of merged) {
+  for (const d of visible) {
     if (d.kind === "shifted") {
       if (shiftedKept >= 8) continue;
       shiftedKept += 1;
@@ -324,7 +366,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     if (kept.length >= maxDivergences) break;
     kept.push(d);
   }
-  const truncated = kept.length < merged.length;
+  const truncated = kept.length < visible.length;
 
   // ---- findings diff ----
   const baseFindings = new Map(baseline.findings.map((f) => [findingKey(f), f]));
@@ -386,6 +428,8 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       propagated,
       shifted,
       missing,
+      byClass,
+      hidden,
       findingsOnlyInBaseline: Array.from(baseFindings.keys()).filter((k) => !targetFindings.has(k)).length,
       findingsOnlyInTarget: Array.from(targetFindings.keys()).filter((k) => !baseFindings.has(k)).length,
       sharedFindings,
@@ -400,6 +444,10 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       `"propagated" = a descendant changed too, so this may be a consequence. ` +
       `"shifted" = position only; mostly the vertical cascade of an earlier size change (${shifted} elements, 8 shown). ` +
       `"missing" = the element exists in one engine only. ` +
-      `Findings with presentIn="target" exist only in ${targetEngine} — those are the engine-specific bugs.`,
+      `Findings with presentIn="target" exist only in ${targetEngine} — those are the engine-specific bugs. ` +
+      (includeNoise
+        ? `Noise classes were included on request (${hidden["native-control"]} native-control, ${hidden["font-metric"]} font-metric).`
+        : `Hidden by default as non-actionable: ${hidden["native-control"]} native-control (UA stylesheet) and ` +
+          `${hidden["font-metric"]} font-metric (monospace). Pass includeNoise:true to see them.`),
   };
 }

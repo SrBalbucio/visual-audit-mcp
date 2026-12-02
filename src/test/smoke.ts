@@ -262,10 +262,33 @@ async function main(): Promise<void> {
     assert.equal(comparison.target.engine, "webkit");
   });
 
-  check("native controls are reported as roots, not as propagated", () => {
-    const roots = comparison.layoutDivergences.filter((d) => d.kind === "root");
-    const control = roots.find((d) => ["button", "input", "select", "summary"].includes(d.tag));
-    assert.ok(control, `root tags: ${roots.map((r) => r.tag).join(", ")}`);
+  check("native controls are counted but kept out of the layout list", () => {
+    assert.ok(comparison.summary.byClass["native-control"] >= 3, `byClass: ${JSON.stringify(comparison.summary.byClass)}`);
+    assert.ok(
+      comparison.layoutDivergences.every((d) => d.class === "layout"),
+      `non-layout entries leaked: ${comparison.layoutDivergences.map((d) => d.class).join(", ")}`,
+    );
+    assert.equal(comparison.summary.hidden["native-control"], comparison.summary.byClass["native-control"]);
+  });
+
+  const withNoise = await compareEngines(config, {
+    url: path.join(root, "fixtures", "cross-engine.html"),
+    engines: ["chromium", "webkit"],
+    viewports: [vp(1024)],
+    mode: "fast",
+    includeNoise: true,
+  });
+
+  check("includeNoise brings the hidden classes back", () => {
+    assert.ok(
+      withNoise.layoutDivergences.some((d) => d.class === "native-control"),
+      `classes: ${Array.from(new Set(withNoise.layoutDivergences.map((d) => d.class))).join(", ")}`,
+    );
+    assert.ok(
+      withNoise.layoutDivergences.length > comparison.layoutDivergences.length,
+      `${withNoise.layoutDivergences.length} should exceed ${comparison.layoutDivergences.length}`,
+    );
+    assert.match(withNoise.note, /Noise classes were included/);
   });
 
   check("containers of a diverging child are classified as propagated", () => {

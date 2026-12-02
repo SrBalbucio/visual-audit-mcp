@@ -1,22 +1,29 @@
 {
   "name": "visual-audit-mcp",
-  "version": "0.8.1",
+  "version": "1.0.0",
   "description": "MCP server that enumerates suspicious visual conditions in HTML/CSS/JS/React pages and hands them to the model for judgement. It never decides what is a bug.",
   "type": "module",
   "license": "MIT",
-  "private": true,
   "bin": {
     "visual-audit-mcp": "./dist/index.js"
   },
   "exports": {
-    ".": "./dist/index.js",
-    "./plugins/vite": "./dist/plugins/vite.js",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./plugins/vite": {
+      "types": "./dist/plugins/vite.d.ts",
+      "import": "./dist/plugins/vite.js"
+    },
     "./plugins/babel": "./plugins/strip-visual-ok.cjs"
   },
   "files": [
     "dist",
     "plugins",
-    "README.md"
+    "skills",
+    "README.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=20"
@@ -26,8 +33,9 @@
     "watch": "tsc -p tsconfig.json -w",
     "start": "node dist/index.js",
     "smoke": "node dist/test/smoke.js",
-    "test:strip": "node plugins/test-strip.mjs",
-    "test": "npm run build && npm run test:strip && npm run smoke"
+    "test:strip": "node scripts/test-strip.mjs",
+    "test": "npm run build && npm run test:strip && npm run smoke",
+    "prepublishOnly": "npm run build && npm run test:strip"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
@@ -38,5 +46,18 @@
     "@babel/core": "^8.1.4",
     "@types/node": "^24.0.0",
     "typescript": "^5.7.0"
-  }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "keywords": [
+    "mcp",
+    "visual-regression",
+    "css",
+    "layout",
+    "webkit",
+    "a11y",
+    "react",
+    "storybook",
+    "playwright"
+  ]
 }

@@ -71,6 +71,8 @@ export interface LayoutItem {
   clientHeight: number;
   /** Line boxes occupied by the element's own text. Wrapping diverges early. */
   lineCount: number;
+  /** Monospace font: its metrics differ per engine and are not a layout bug. */
+  mono: boolean;
 }
 
 export interface LayoutFrame {

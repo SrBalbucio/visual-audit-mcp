@@ -1,0 +1,68 @@
+# Changelog
+
+## 1.0.0
+
+Primeira versão com escopo declarado.
+
+- **`visual_compare` classifica divergências** em `layout`, `native-control` e `font-metric`. Controles
+  nativos e monoespaçadas diferem em todo engine e nunca são acionáveis; o resumo conta os três, mas
+  só `layout` é listado. Em 10 páginas de admin: 233 divergências, 40 listadas, 29 escondidas.
+- **Pacote publicável**: `main`/`types`/`exports` tipados, `files` inclui `skills/`, `prepublishOnly`
+  builda e testa, artefatos de teste fora do tarball.
+- `SKILL.md` para agentes, com o loop, o modelo de custo, a triagem e os anti-padrões.
+- Escopo e limites da 1.0 declarados no README.
+
+## 0.8.1
+
+- **Ancestralidade do `compare` por caminho de índices, não por seletor.** Seletores são truncados em
+  6 níveis, então o de um elemento profundo é sufixo do ancestral — prefixo nunca casava e toda
+  cadeia aninhada virava "causa raiz". 75 roots → 27 na mesma página.
+
+## 0.8.0
+
+- **Página que não renderizou deixa de parecer limpa.** Todo audit carrega `page`
+  (`elements`, `textLength`, `stylesheets`, `rendered`) e, quando quase nada renderizou, emite o
+  sinal `page-not-rendered`. Erro de página só conta quando o texto também é quase nulo.
+
+## 0.7.0
+
+Correções vindas do primeiro teste em campo:
+
+- `<option>`/`<optgroup>`/`<datalist>` nunca são caixas — fora do `zero-size-with-content`.
+- Barra `fixed`/`sticky` cobrindo um controle vira `info`, não `critical`.
+- Budget com diversidade: nenhuma regra pode ocupar todos os slots (eram 13 de 15 em `low-contrast`).
+- Ligadura de ícone julgada a 3:1 (componente de UI), não 4.5:1 (texto).
+- Uma navegação por passe em vez de uma por viewport: 63s → 8.3s numa story, sem perder finding.
+- CLI encerra: `browser.close()` pendurado não congela mais o terminal.
+
+## 0.6.0
+
+- **`visual_apply`**: testa um fix em CSS na página descartável e re-mede. Detecta declaração que
+  perde para `!important` (compara o computado antes/depois) e fix que cria defeito pior.
+
+## 0.5.0
+
+- **Crawl paralelo** (`concurrency`, default 3), resultados idênticos em qualquer valor.
+  Documentada a invariante que o torna seguro: o bloco de cache é síncrono.
+
+## 0.4.0
+
+- **`visual_crawl`**: rotas same-site por links, agregação de defeitos entre rotas, `dryRun`.
+- **`fill-available-indefinite-height`**: detecta o bug de WebKit em que `-webkit-fill-available` sem
+  ancestral definido resolve para o viewport (590px onde o Chromium colapsa para 16px).
+
+## 0.3.0
+
+- **Cross-engine** (chromium/webkit/firefox) com classificação root/propagated/shifted/missing.
+- Abstração de engine no driver; WebKit/Firefox sem CDP caem para CSSOM em `inspect` e breakpoints.
+
+## 0.2.0
+
+- **Condições de renderização**: `pseudo-i18n` (infla cada palavra em 40%) e `text-zoom` (200%).
+- **`visual_inspect`**: cascata com `arquivo:linha` no Chromium.
+- Regra `text-spills-outside-box`: texto maior que a própria caixa, invisível para regras de box.
+
+## 0.1.0
+
+- Coletor in-page com 12 regras, triagem (dedupe, cluster, ranking, budget), supressão por atributo
+  com sidecar, `visual_recheck`, e as duas barreiras de produção (plugin Babel + guard de build).
