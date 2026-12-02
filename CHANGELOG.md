@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1
+
+Preparação para publicação aberta.
+
+- **`package-lock.json` aponta para o npm público.** Todos os `resolved` vinham de um registry
+  interno; fora daquela rede o `npm ci` falhava e o host interno vazava. Reescrito e validado com um
+  `npm ci` real contra `registry.npmjs.org` (138 pacotes).
+- **Licença MIT** (`LICENSE`), e o arquivo passou a ser incluído no pacote.
+- **Documentação de campo sanitizada**: os relatórios de teste citavam projetos e tokens internos.
+  Viraram `docs/FIELD-NOTES.md`, com as lições de engenharia e sem nomes. `docs/FIELD-TEST.md`
+  passou a usar `npx` em vez de caminho absoluto.
+- `CONTRIBUTING.md`, CI no GitHub Actions (Linux, Chromium + WebKit) e metadados de autor no
+  `package.json`.
+
 ## 1.1.0
 
 - **`--init`**: gera a configuração para OpenCode, Claude Code, Cursor, Codex e VS Code no formato

@@ -1,6 +1,6 @@
 # Teste em campo
 
-Objetivo: provar (ou derrubar) três hipóteses em um projeto real.
+Objetivo: provar (ou derrubar) três hipóteses num projeto real.
 
 1. Acha bug que você não sabia que tinha.
 2. O ruído é baixo o suficiente para o modelo não ignorar o relatório.
@@ -11,17 +11,8 @@ Sem esses três, o resto é irrelevante.
 ## Antes de começar
 
 ```bash
-cd visual-audit-mcp && npm run build
-
-cd <seu-projeto>
-cat > visual-audit.config.json <<'JSON'
-{
-  "baseUrl": "http://localhost:5173",
-  "auth": { "storageState": null },
-  "browser": { "mode": "launch", "engine": "chromium" },
-  "budget": { "maxFindings": 40, "maxImages": 10 }
-}
-JSON
+npx visual-audit-mcp --version
+npx visual-audit-mcp --doctor            # browser, config, rede
 ```
 
 Se o app exige login, gere o estado uma vez:
@@ -30,155 +21,124 @@ Se o app exige login, gere o estado uma vez:
 npx playwright-core codegen --save-storage=auth.json http://localhost:5173
 ```
 
-e aponte `auth.storageState` para `"auth.json"` (relativo ao config).
+e aponte `auth.storageState` para `"auth.json"` no `visual-audit.config.json`.
 
 ## Determinismo primeiro
 
 Antes de julgar qualidade, prove que duas execuções iguais dão o mesmo resultado:
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --audit <url> > a.json
-node D:/Projetos/visual-audit-mcp/dist/index.js --audit <url> > b.json
-node -e "const a=require('./a.json'),b=require('./b.json');const ia=a.findings.map(f=>f.id).sort(),ib=b.findings.map(f=>f.id).sort();console.log('ids iguais:',JSON.stringify(ia)===JSON.stringify(ib),'| unstable:',b.stats.unstable)"
+npx visual-audit-mcp --audit <url> > a.json
+npx visual-audit-mcp --audit <url> > b.json
+node -e "const a=require('./a.json'),b=require('./b.json');const ia=a.findings.map(f=>f.id).sort(),ib=b.findings.map(f=>f.id).sort();console.log('ids iguais:',JSON.stringify(ia)===JSON.stringify(ib),'| unstable:',b.stats.unstable,'| rendered:',b.page.rendered)"
 ```
 
-Se `ids iguais: false` sem você ter mudado nada, pare: nenhum outro número vale. Reporte.
+`rendered: false` ou `ids iguais: false` sem mudança de código: pare. Nenhum outro número vale.
 
 ## Protocolo
-
-Rode na ordem e **anote os números**. Sem números não há teste, há impressão.
 
 ### 1. Sanidade de descoberta (barato)
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --crawl http://localhost:5173 --dry-run --max-routes=30
+npx visual-audit-mcp --crawl http://localhost:5173 --dry-run --max-routes=30
 ```
 
-- [ ] As rotas listadas são as que importam? (tem `/login`, `/logout`, `/api`?)
-- [ ] Faltou rota que só existe por `pushState` sem `<a href>`? → use `routes: [...]`
+- [ ] As rotas listadas são as que importam? (`/login`, `/logout`, `/api` apareceram?)
+- [ ] Faltou rota que só existe por `pushState` sem `<a href>`? → use `--routes-file`
 - [ ] Quantas rotas: `discovered` = ____
 
-Se a descoberta estiver errada, pare aqui. Crawl errado produz relatório inútil.
+Descobriu errado? Pare aqui. Crawl errado produz relatório inútil.
 
 ### 2. Uma página, modo fast
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --audit http://localhost:5173/  > fast.json
+npx visual-audit-mcp --audit http://localhost:5173/ > fast.json
 ```
 
-| Métrica | Valor | Meta |
-|---|---|---|
-| `durationMs` | | < 20s |
-| `findings.length` | | — |
-| `stats.unstable` | | 0 |
-| `stats.truncated` | | 0 (ou saiba o que ficou de fora) |
-| `signals` (console/layout-shift) | | — |
-
-Depois abra `fast.json` e classifique os **10 primeiros** à mão:
-
-- **Real** — você corrigiria hoje.
-- **Intencional** — deveria virar supressão.
-- **Ruído** — detector errado.
-
-| Top-10 | Contagem |
+| Métrica | Meta |
 |---|---|
-| Real | |
-| Intencional | |
-| Ruído | |
+| `durationMs` | < 20s |
+| `page.rendered` | `true` |
+| `stats.unstable` | 0 |
+| `stats.truncated` | 0, ou saiba o que ficou fora |
 
-**Meta: ruído ≤ 30% no top-10.** Acima disso, o problema é o ranking, não o detector —
-provavelmente falta cluster ou o threshold está baixo. Não "conserte" silenciando regra.
+Classifique os **10 primeiros** à mão: **real** / **intencional** / **ruído**.
 
-### 3. A mesma página, modo deep
+**Meta: ruído ≤ 30% no top-10.** Acima disso o problema é ranking, não detector — provavelmente
+falta cluster ou o threshold está baixo. Não "conserte" silenciando regra.
+
+### 3. A mesma página, deep
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --audit http://localhost:5173/ --deep > deep.json
+npx visual-audit-mcp --audit http://localhost:5173/ --deep > deep.json
 ```
 
-- [ ] Quantos findings só aparecem no deep? ____
-- [ ] Algum deles é real? ____
+- [ ] Quantos findings só aparecem no deep?
+- [ ] Algum é real?
 - [ ] `stats.unstable` continua 0? Se não, há animação/async escapando do determinismo.
 
-### 4. Cross-engine (o teste mais importante)
+### 4. Cross-engine
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --compare http://localhost:5173/
+npx visual-audit-mcp --compare http://localhost:5173/
 ```
 
-| Métrica | Valor |
+| Métrica | O que significa |
 |---|---|
-| `summary.roots` | |
-| `summary.propagated` | |
-| `summary.shifted` | |
-| `summary.findingsOnlyInTarget` | |
+| `summary.roots` | causas prováveis (já sem ruído de engine) |
+| `summary.byClass` | o que foi contado e escondido |
+| `summary.findingsOnlyInTarget` | bug que só existe no outro engine |
 
-Classifique os `roots`:
+- [ ] Algum `root` com tag `div`/`span`/`p` e delta > 8px? Investigue esse.
+- [ ] `includeNoise` só se você desconfiar de controle nativo.
 
-- [ ] Controles nativos / `system-ui` (esperado, geralmente cosmético)
-- [ ] Layout real quebrando no WebKit (o que interessa)
-- [ ] Falso positivo
-
-**Sinal de sucesso:** pelo menos **um** `root` que você não sabia e que um usuário de Safari veria.
+**Sinal de sucesso:** pelo menos um `root` que você não sabia e que um usuário do outro engine veria.
 
 ### 5. Fechar o loop com um fix
 
-Pegue o finding mais claro do passo 2 e:
+Pegue o finding mais claro e, via agente:
 
 ```
-visual_apply({
-  findingIds: ["<id>"],
-  patches: [{ selector: "<selector do finding>", declarations: { ... } }]
-})
+visual_apply({ findingIds: ["<id>"], patches: [{ selector: "<seletor>", declarations: {...} }] })
 ```
 
 - [ ] `target[].status` = `fixed`?
-- [ ] `applied[].declarations[].changed` = true em todas? (se não, algum `!important` venceu)
+- [ ] `applied[].declarations[].changed` = true em todas? (se não, um `!important` venceu)
 - [ ] `regressions` vazio? Se não, o fix trocou um defeito por outro.
 
 ### 6. Crawl completo
 
 ```bash
-node D:/Projetos/visual-audit-mcp/dist/index.js --crawl http://localhost:5173/ --max-routes=15 > crawl.json
+npx visual-audit-mcp --crawl http://localhost:5173/ --max-routes=15 > crawl.json
 ```
 
-| Métrica | Valor | Meta |
-|---|---|---|
-| `durationMs` | | < 25s para 15 rotas |
-| `summary.findingsTotal` | | — |
-| `clusters.length` | | ≤ 25 |
-| rotas com erro | | 0 |
+- [ ] `durationMs` < 25s para 15 rotas
+- [ ] Alguma rota com `error`?
+- [ ] Clusters com `routes > 1` são uma causa raiz só?
 
-- [ ] Os clusters com `routes > 1` são uma causa raiz só? (é o ponto do crawl)
-- [ ] Alguma rota deu `error`? (timeout, 404, redirect loop)
-
-## Interpretando o resultado
+## Interpretando
 
 | Sintoma | Diagnóstico | Ação |
 |---|---|---|
-| Top-10 com muito ruído | ranking fraco | verifique `cluster.instances`; considere `maxFindings` menor |
-| Muitos `unstable` | determinismo furando | reporte: é bug do servidor, não do site |
-| `truncated > 0` | budget apertado | suba `maxFindings` e reavalie o ruído |
-| Zero findings num app grande | suspeito | teste numa página que você *sabe* estar quebrada |
-| `roots` só de controles nativos | normal | foque em `findingsOnlyInTarget` |
+| Top-10 ruidoso | ranking fraco | veja `cluster.instances`; reduza `maxFindings` |
+| Muitos `unstable` | determinismo furando | é bug da ferramenta, não do site |
+| `rendered: false` | não montou | CSS, auth ou URL — não é código limpo |
+| `truncated > 0` | budget apertado | suba `maxFindings` e reavalie |
+| Zero findings num app grande | suspeito | teste uma página que você *sabe* quebrada |
 
 ## O que fazer com os achados
 
-Cada classe tem um destino diferente:
-
 - **Real** → corrija. Tente `visual_apply` antes.
-- **Intencional** → `visual_suppress` com `why` e `until`. Se aparecer 5 vezes, a supressão
-  provavelmente deve ir no componente raiz, não no elemento.
-- **Ruído** → é bug do detector. Abra em `fixtures/broken.html`, prove com um teste e só então
-  ajuste a regra. Nunca ajuste o threshold para "sumir" com o sintoma.
+- **Intencional** → `visual_suppress` com `why` e `until`, no componente raiz.
+- **Ruído** → é bug do detector. Reproduza em `fixtures/`, prove com teste, só então ajuste a regra.
+  Nunca mexa no threshold para "sumir" com o sintoma.
 
 ## Critério de encerramento
 
-O teste em campo passa se, no fim:
+1. Pelo menos **um** bug real que não estava no radar.
+2. **Zero** findings instáveis.
+3. O relatório de uma página cabe na conversa.
+4. Rodar de novo sem mudar nada dá os **mesmos ids**.
 
-1. Pelo menos **um** bug real foi encontrado que não estava no radar.
-2. **Zero** findings instáveis (`unstable = 0`).
-3. O relatório de uma página cabe na conversa (sem truncar o que importa).
-4. Rodar de novo sem mudar nada dá o **mesmo** resultado (ids idênticos).
-
-Falha se qualquer um dos quatro não valer. Os itens 2 e 4 são os mais importantes: são eles que
-fazem o modelo confiar no relatório na segunda vez.
+Falha se qualquer um não valer. Os itens 2 e 4 são os mais importantes: são eles que fazem o modelo
+confiar no relatório na segunda vez.

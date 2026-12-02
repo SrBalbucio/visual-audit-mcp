@@ -72,38 +72,48 @@ O servidor MCP é registrado separadamente (stdio). O SKILL.md não substitui a 
 ## Instalação
 
 ```bash
-npm install
-npm run build
-npm test
+npm i -g visual-audit-mcp
+npx visual-audit-mcp --doctor
 ```
 
-Requer Chrome/Chromium local (é detectado automaticamente) ou `npx playwright-core install chromium`.
-Para comparar com WebKit (o que usuários de Safari veem):
+Ou sem instalar: `npx visual-audit-mcp ...`.
+
+Requer um Chromium local (detectado automaticamente) ou:
 
 ```bash
-npx playwright-core install webkit    # ~62MB
+npx playwright-core install chromium
+npx playwright-core install webkit    # ~62MB, necessário para o compare
 npx playwright-core install firefox   # opcional
 ```
 
-No Windows, o WebKit do Playwright roda nativamente (não é tradução de outro engine).
+O WebKit do Playwright roda nativamente em Windows, macOS e Linux.
 
-Registre no cliente MCP:
+### Registrar no harness
+
+```bash
+npx visual-audit-mcp --init          # imprime a config de OpenCode, Claude Code, Cursor, Codex e VS Code
+npx visual-audit-mcp --init --write  # grava nos JSONs seguros, com backup
+```
+
+Manual, se preferir:
 
 ```json
 {
   "mcpServers": {
     "visual-audit": {
       "command": "node",
-      "args": ["D:/Projetos/visual-audit-mcp/dist/index.js"]
+      "args": ["/caminho/absoluto/visual-audit-mcp/dist/index.js"]
     }
   }
 }
 ```
 
-O servidor lê `visual-audit.config.json` procurando do CWD para cima. Copie o exemplo:
+### Do código-fonte
 
 ```bash
-cp visual-audit.config.example.json visual-audit.config.json
+npm install
+npm run build
+npm test
 ```
 
 ## CLI (sem cliente MCP)
