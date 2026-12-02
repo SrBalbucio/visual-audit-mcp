@@ -9,6 +9,7 @@ import { runAudit } from "./audit.js";
 import { crawl } from "./crawl.js";
 import { compareEngines } from "./compare.js";
 import { runDoctor } from "./doctor.js";
+import { buildReport, renderReport, writeJsonConfig, type HarnessId } from "./init.js";
 import type { EngineId } from "./types.js";
 import { disposeBrowser } from "./driver/session.js";
 import { SERVER_NAME, VERSION } from "./version.js";
@@ -62,6 +63,37 @@ async function main(): Promise<void> {
       }),
     );
     return finish();
+  }
+
+  if (flag("--init")) {
+    const NL = String.fromCharCode(10);
+    const scope = flag("--global") ? "global" : "project";
+    const requested = (value("--harness") ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean) as HarnessId[];
+    const report = buildReport(scope, requested.length ? requested : undefined);
+    process.stdout.write(renderReport(report) + NL);
+
+    if (flag("--write")) {
+      const results = [];
+      for (const instruction of report.instructions) {
+        if (!instruction.writable || instruction.configured) continue;
+        const shape = instruction.id === "vscode" ? ("servers" as const) : ("mcpServers" as const);
+        results.push(writeJsonConfig(instruction.writable, shape, report.entryPath));
+      }
+      const lines = results.length
+        ? results.map(
+            (r) =>
+              "  " + (r.written ? "written" : "skipped") + "  " + r.file +
+              (r.reason ? "  (" + r.reason + ")" : "") +
+              (r.backup ? "  backup: " + r.backup : ""),
+          )
+        : ["  nothing to write: no writable config selected (or all already configured)"];
+      process.stdout.write(NL + "writes:" + NL + lines.join(NL) + NL);
+    }
+
+    process.exit(0);
   }
 
   if (flag("--audit")) {

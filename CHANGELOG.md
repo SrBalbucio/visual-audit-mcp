@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- **`--init`**: gera a configuração para OpenCode, Claude Code, Cursor, Codex e VS Code no formato
+  que cada um recomenda, com detecção do arquivo existente e do servidor já registrado.
+  `--write` só grava JSON de projeto, com `.bak`, e recusa arquivo que não seja JSON estrito.
+- `--version` e `--doctor` no CLI, para testar sem cliente MCP.
+
 ## 1.0.0
 
 Primeira versão com escopo declarado.
