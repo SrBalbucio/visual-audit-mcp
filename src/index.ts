@@ -4,6 +4,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { loadConfig } from "./config.js";
 import { registerTools, type ServerState } from "./tools.js";
 import { runAudit } from "./audit.js";
+import { crawl } from "./crawl.js";
+import { compareEngines } from "./compare.js";
+import type { EngineId } from "./types.js";
 import { disposeBrowser } from "./driver/session.js";
 import { SERVER_NAME, VERSION } from "./version.js";
 
@@ -15,17 +18,66 @@ function log(line: string): void {
 async function main(): Promise<void> {
   const { config, source } = loadConfig();
 
-  // CLI mode, for debugging the server itself without an MCP client.
-  const auditIndex = process.argv.indexOf("--audit");
-  if (auditIndex !== -1) {
-    const url = process.argv[auditIndex + 1];
+  // CLI mode: field testing without an MCP client.
+  //
+  //   node dist/index.js --audit  <url> [--deep] [--engine=webkit]
+  //   node dist/index.js --crawl  <url> [--dry-run] [--max-routes=15]
+  //   node dist/index.js --compare <url> [--against=webkit]
+  const argv = process.argv;
+  const flag = (name: string): boolean => argv.includes(name);
+  const value = (name: string): string | null => {
+    const withEquals = argv.find((a) => a.startsWith(`${name}=`));
+    if (withEquals) return withEquals.slice(name.length + 1);
+    const index = argv.indexOf(name);
+    return index === -1 ? null : argv[index + 1] ?? null;
+  };
+
+  const engine = (value("--engine") ?? config.browser.engine) as EngineId;
+  const write = (payload: unknown): void => {
+    process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+  };
+
+  if (flag("--audit")) {
+    const url = value("--audit");
     if (!url) {
       log("--audit needs a URL");
       process.exit(2);
     }
-    const mode = process.argv.includes("--deep") ? "deep" : "fast";
-    const result = await runAudit(config, { url, mode });
-    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    write(await runAudit(config, { url, mode: flag("--deep") ? "deep" : "fast", engine }));
+    await disposeBrowser();
+    return;
+  }
+
+  if (flag("--crawl")) {
+    const url = value("--crawl");
+    if (!url) {
+      log("--crawl needs a URL");
+      process.exit(2);
+    }
+    write(
+      await crawl(config, {
+        url,
+        dryRun: flag("--dry-run"),
+        maxRoutes: value("--max-routes") ? Number(value("--max-routes")) : undefined,
+        engine,
+      }),
+    );
+    await disposeBrowser();
+    return;
+  }
+
+  if (flag("--compare")) {
+    const url = value("--compare");
+    if (!url) {
+      log("--compare needs a URL");
+      process.exit(2);
+    }
+    write(
+      await compareEngines(config, {
+        url,
+        engines: [engine, (value("--against") ?? "webkit") as EngineId],
+      }),
+    );
     await disposeBrowser();
     return;
   }

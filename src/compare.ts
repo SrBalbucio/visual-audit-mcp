@@ -36,8 +36,13 @@ export interface LayoutDivergence {
   selector: string;
   tag: string;
   text: string | null;
+  /** Viewport of the representative (worst) occurrence. */
   viewport: string;
   condition: ConditionId;
+  /** Every viewport where this element diverged. */
+  viewports: string[];
+  /** Every condition where it diverged. */
+  conditions: ConditionId[];
   delta: { dx: number; dy: number; dw: number; dh: number; lines: number };
   kind: "root" | "propagated" | "shifted" | "missing";
   /** Nearest diverging ancestor, for shifted/propagated entries. */
@@ -144,10 +149,11 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     targetFrames.set(`${frame.viewport}|${frame.condition}`, frame.items);
   }
 
-  const divergences: LayoutDivergence[] = [];
+  // Occurrences are per (viewport, condition); they are merged per element
+  // right after collection.
+  type Occurrence = Omit<LayoutDivergence, "viewports" | "conditions">;
+  const divergences: Occurrence[] = [];
   let elementsCompared = 0;
-  let shiftedTotal = 0;
-  let missingTotal = 0;
 
   for (const [frameKey, baseItems] of baseFrames) {
     const targetItems = targetFrames.get(frameKey);
@@ -176,7 +182,6 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       const other = targetMap.get(selector);
 
       if (!other) {
-        missingTotal += 1;
         divergences.push({
           selector,
           tag: item.tag,
@@ -222,7 +227,6 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       const shifted = Math.abs(dx) >= threshold || Math.abs(dy) >= threshold;
       if (!shifted) continue;
 
-      shiftedTotal += 1;
       const ancs = ancestorsOf(selector, sized);
       divergences.push({
         selector,
@@ -239,7 +243,6 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
 
     for (const [selector, item] of targetMap) {
       if (baseMap.has(selector)) continue;
-      missingTotal += 1;
       divergences.push({
         selector,
         tag: item.tag,
@@ -254,16 +257,57 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     }
   }
 
+  // One element diverging at six widths is ONE divergence with six widths, not
+  // six entries. Without this, auto viewports alone produce 30 "roots" for five
+  // elements and the report becomes unreadable.
   const order = { root: 0, missing: 1, propagated: 2, shifted: 3 } as const;
-  divergences.sort((a, b) => order[a.kind] - order[b.kind] || b.score - a.score);
 
-  const roots = divergences.filter((d) => d.kind === "root").length;
-  const propagated = divergences.filter((d) => d.kind === "propagated").length;
-  const shifted = divergences.filter((d) => d.kind === "shifted").length;
+  interface Merged extends LayoutDivergence {
+    viewports: string[];
+    conditions: ConditionId[];
+  }
+  const bySelector = new Map<string, Merged>();
+
+  for (const entry of divergences) {
+    const existing = bySelector.get(entry.selector);
+    if (!existing) {
+      bySelector.set(entry.selector, {
+        ...entry,
+        viewports: [entry.viewport],
+        conditions: [entry.condition],
+      });
+      continue;
+    }
+    if (!existing.viewports.includes(entry.viewport)) existing.viewports.push(entry.viewport);
+    if (!existing.conditions.includes(entry.condition)) existing.conditions.push(entry.condition);
+
+    const betterKind = order[entry.kind] < order[existing.kind];
+    const sameKindWorse = order[entry.kind] === order[existing.kind] && entry.score > existing.score;
+    if (betterKind || sameKindWorse) {
+      existing.kind = entry.kind;
+      existing.delta = entry.delta;
+      existing.viewport = entry.viewport;
+      existing.condition = entry.condition;
+      existing.causedBy = entry.causedBy;
+      existing.score = entry.score;
+    }
+  }
+
+  const merged = Array.from(bySelector.values()).map((entry) => ({
+    ...entry,
+    viewports: entry.viewports.slice().sort(),
+    conditions: Array.from(new Set(entry.conditions)),
+  }));
+  merged.sort((a, b) => order[a.kind] - order[b.kind] || b.score - a.score);
+
+  const roots = merged.filter((d) => d.kind === "root").length;
+  const propagated = merged.filter((d) => d.kind === "propagated").length;
+  const shifted = merged.filter((d) => d.kind === "shifted").length;
+  const missing = merged.filter((d) => d.kind === "missing").length;
 
   const kept: LayoutDivergence[] = [];
   let shiftedKept = 0;
-  for (const d of divergences) {
+  for (const d of merged) {
     if (d.kind === "shifted") {
       if (shiftedKept >= 8) continue;
       shiftedKept += 1;
@@ -271,7 +315,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     if (kept.length >= maxDivergences) break;
     kept.push(d);
   }
-  const truncated = kept.length < divergences.length;
+  const truncated = kept.length < merged.length;
 
   // ---- findings diff ----
   const baseFindings = new Map(baseline.findings.map((f) => [findingKey(f), f]));
@@ -331,8 +375,8 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       elementsCompared,
       roots,
       propagated,
-      shifted: shiftedTotal,
-      missing: missingTotal,
+      shifted,
+      missing,
       findingsOnlyInBaseline: Array.from(baseFindings.keys()).filter((k) => !targetFindings.has(k)).length,
       findingsOnlyInTarget: Array.from(targetFindings.keys()).filter((k) => !baseFindings.has(k)).length,
       sharedFindings,
@@ -345,7 +389,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     note:
       `"root" = size or line-count changed with no changed descendant: the likely cause. ` +
       `"propagated" = a descendant changed too, so this may be a consequence. ` +
-      `"shifted" = position only; mostly the vertical cascade of an earlier size change (${shiftedTotal} in total, 8 shown). ` +
+      `"shifted" = position only; mostly the vertical cascade of an earlier size change (${shifted} elements, 8 shown). ` +
       `"missing" = the element exists in one engine only. ` +
       `Findings with presentIn="target" exist only in ${targetEngine} — those are the engine-specific bugs.`,
   };
