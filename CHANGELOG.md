@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+Sem mudança de comportamento: esta versão existe para validar a publicação pelo pipeline.
+
+- Primeiro release publicado pelo GitHub Actions em vez de manualmente, com o npmjs autenticado
+  por **Trusted Publishing** (OIDC) em vez de token de longa duração.
+
 ## 1.1.1
 
 Preparação para publicação aberta.
