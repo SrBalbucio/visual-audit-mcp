@@ -1,0 +1,101 @@
+name: publish
+
+# Tag-driven. Pushing v1.2.0 runs the tests and publishes that exact version to
+# both registries, so nobody publishes by hand from a dirty tree.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run everything but skip the publish steps"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Tag must match package.json and be the current main
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          set -e
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::tag v$tag does not match package.json version $pkg"
+            exit 1
+          fi
+          git fetch --depth=1 origin main
+          head="$(git rev-parse HEAD)"
+          main="$(git rev-parse origin/main)"
+          if [ "$head" != "$main" ]; then
+            echo "::error::tag does not point at the tip of main; refusing to publish history"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium webkit
+      - run: npm test
+
+      # Both tokens live in one .npmrc so each --registry picks its own.
+      # Empty tokens are written as empty and the step skips instead of failing,
+      # so a fork without secrets still runs the workflow to the end.
+      - name: Configure registry auth
+        run: |
+          set -e
+          {
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
+            echo "//npm.dev.hyperpowered.net/:_authToken=${HYPER_NPM_TOKEN}"
+          } >> "$HOME/.npmrc"
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          HYPER_NPM_TOKEN: ${{ secrets.HYPER_NPM_TOKEN }}
+
+      - name: Publish to the public registry
+        if: ${{ inputs.dry_run != true }}
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -e
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN absent, skipping the public registry"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          if npm view "visual-audit-mcp@${version}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "::notice::visual-audit-mcp@${version} is already on the public registry"
+            exit 0
+          fi
+          npm publish --registry https://registry.npmjs.org --access public
+
+      - name: Publish to the internal registry
+        if: ${{ inputs.dry_run != true }}
+        env:
+          HYPER_NPM_TOKEN: ${{ secrets.HYPER_NPM_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -e
+          if [ -z "$HYPER_NPM_TOKEN" ]; then
+            echo "::notice::HYPER_NPM_TOKEN absent, skipping the internal registry"
+            exit 0
+          fi
+          version="${VERSION#v}"
+          if npm view "visual-audit-mcp@${version}" version --registry https://npm.dev.hyperpowered.net >/dev/null 2>&1; then
+            echo "::notice::visual-audit-mcp@${version} is already on the internal registry"
+            exit 0
+          fi
+          npm publish --registry https://npm.dev.hyperpowered.net

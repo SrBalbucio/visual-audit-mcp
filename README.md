@@ -116,6 +116,35 @@ npm run build
 npm test
 ```
 
+## Publicação
+
+Sai nos dois registries a partir de uma tag — quem está dentro usa o interno, quem é de fora usa o
+npm público:
+
+```bash
+npm version patch          # ou minor/major: atualiza package.json + cria a tag
+git push --follow-tags     # dispara .github/workflows/publish.yml
+```
+
+O workflow, em `v*`:
+
+1. exige que a tag case com o `package.json` **e** que ela aponte para o topo do `main`
+   (impede publicar histórico por acidente);
+2. roda a suíte completa (Chromium + WebKit) antes de qualquer publish;
+3. publica em `registry.npmjs.org` e em `npm.dev.hyperpowered.net`, **pulando** o registry onde
+   aquela versão já existe — então reexecutar é seguro;
+4. pula o registry cujo token não estiver configurado, para fork e PR não falharem.
+
+Secrets necessários no repositório:
+
+| Secret | Para quê |
+|---|---|
+| `NPM_TOKEN` | token de automação do npmjs |
+| `HYPER_NPM_TOKEN` | token do registry interno |
+
+Ensaio sem publicar: **Actions → publish → Run workflow** com `dry_run` marcado. Roda tudo até o
+último passo de teste e para antes do publish.
+
 ## CLI (sem cliente MCP)
 
 Útil para testar antes de plugar no agente, ou em CI:
