@@ -36,6 +36,14 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
 - `data-visual-ok` **nunca** pode chegar em produção. Se tocar no plugin ou no guard, rode
   `npm run test:strip`.
 - Breakpoints vêm do CSS do projeto (`CDP CSS.getMediaQueries`); não invente lista de devices.
+- **Condições custam caro**: cada uma é uma varredura completa de viewports. Só adicione uma se ela
+  revelar uma classe de bug que as outras não revelam. E declare as regras dela em
+  `CONDITION_RULES` (`src/audit.ts`) — regra de cor sob `forced-colors` só gera falso positivo.
+- **Não emule `forced-colors` para detectar sombra**: o Chrome zera `box-shadow` no computed style
+  sob esse modo, então a evidência desaparece. As regras de alto contraste são dedutivas, em modo
+  normal. Isso está registrado aqui porque é fácil "consertar" para o lado errado.
+- Texto que estoura a própria caixa **não** aparece nas regras baseadas em box: os retângulos dos
+  irmãos não se cruzam. É por isso que `text-spills-outside-box` usa `Range.getBoundingClientRect()`.
 
 ## Ao alterar uma regra
 

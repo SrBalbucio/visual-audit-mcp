@@ -54,6 +54,22 @@
       @media (max-width: 480px) {
         .stretchy { width: 640px; }
       }
+
+      /* 10. cartao separado apenas por sombra: some no alto contraste */
+      .shadow-card {
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+        padding: 12px;
+        border: 0;
+        background: #ffffff;
+      }
+
+      /* 11. icone que existe apenas como background-image, sem rotulo */
+      .icon-only {
+        display: inline-block;
+        width: 24px;
+        height: 24px;
+        background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3C/svg%3E");
+      }
     </style>
   </head>
   <body>
@@ -109,5 +125,13 @@
     <span class="sr-only" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">
       conteudo apenas para leitor de tela
     </span>
+
+    <section>
+      <div class="shadow-card">Cartao separado apenas por sombra</div>
+    </section>
+
+    <section>
+      <span class="icon-only"></span>
+    </section>
   </body>
 </html>

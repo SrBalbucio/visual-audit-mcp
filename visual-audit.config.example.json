@@ -5,6 +5,7 @@
   "passes": 2,
   "mode": "fast",
   "determinism": "strict",
+  "conditions": ["default"],
   "budget": {
     "maxFindings": 40,
     "maxImages": 10

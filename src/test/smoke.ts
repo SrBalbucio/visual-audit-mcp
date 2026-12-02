@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.js";
 import { runAudit } from "../audit.js";
 import { scanArtifacts } from "../doctor.js";
+import { inspectElement } from "../inspect.js";
 import { disposeBrowser } from "../driver/session.js";
 import type { Viewport } from "../types.js";
 
@@ -137,6 +138,68 @@ async function main(): Promise<void> {
     assert.equal(withSource?.element.component, "CheckoutHeading");
     assert.ok(withSource?.element.source?.file.includes("Heading.tsx"));
     assert.equal(withSource?.element.source?.line, 42);
+  });
+
+  // ---------------------------------------------------------------- conditions
+  const i18nPath = path.join(root, "fixtures", "i18n.html");
+
+  const baseline = await runAudit(config, { url: i18nPath, mode: "fast", viewports: [vp(1024)] });
+  check("the i18n fixture does not spill in default rendering", () => {
+    const spill = baseline.findings.filter((f) => f.rule === "text-spills-outside-box");
+    assert.equal(spill.length, 0, `spilled in default: ${JSON.stringify(spill[0]?.evidence)}`);
+  });
+
+  const localized = await runAudit(config, {
+    url: i18nPath,
+    mode: "fast",
+    viewports: [vp(1024)],
+    conditions: ["default", "pseudo-i18n"],
+  });
+  check("pseudo-localization exposes a text spill", () => {
+    const spill = localized.findings.find(
+      (f) => f.condition === "pseudo-i18n" && f.rule === "text-spills-outside-box",
+    );
+    assert.ok(spill, `got: ${localized.findings.map((f) => `${f.rule}/${f.condition}`).join(", ") || "nothing"}`);
+  });
+
+  const zoomed = await runAudit(config, {
+    url: i18nPath,
+    mode: "fast",
+    viewports: [vp(1024)],
+    conditions: ["text-zoom"],
+  });
+  check("text zoom 200% exposes a text spill", () => {
+    const spill = zoomed.findings.find((f) => f.condition === "text-zoom" && f.rule === "text-spills-outside-box");
+    assert.ok(spill, `got: ${zoomed.findings.map((f) => f.rule).join(", ") || "nothing"}`);
+  });
+
+  check("findings from different conditions never collapse into one id", () => {
+    const ids = localized.findings.map((f) => f.id);
+    assert.equal(new Set(ids).size, ids.length, "duplicate id across conditions");
+  });
+
+  check("finds affordances carried only by a shadow", () => {
+    assert.ok(
+      geometry.findings.some((f) => f.rule === "forced-colors-shadow-only"),
+      "missing forced-colors-shadow-only",
+    );
+  });
+
+  check("finds an icon that exists only as a background image", () => {
+    assert.ok(
+      geometry.findings.some((f) => f.rule === "forced-colors-background-image"),
+      "missing forced-colors-background-image",
+    );
+  });
+
+  // ------------------------------------------------------------------ inspect
+  const inspected = await inspectElement(config, { url: broken, selector: ".invisible-text" });
+  check("inspect returns the cascade with source locations", () => {
+    assert.equal(inspected.found, true, inspected.note);
+    assert.ok(inspected.matched.length > 0, "no matched rules");
+    const withSource = inspected.matched.find((m) => m.source && m.source.line > 0);
+    assert.ok(withSource, `no rule carried file:line: ${JSON.stringify(inspected.matched.slice(0, 2))}`);
+    assert.equal(inspected.computed.color, "rgb(255, 255, 255)");
   });
 
   // --------------------------------------------------------- production guard

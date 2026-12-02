@@ -16,8 +16,10 @@ import type { RawFinding, ElementRef, Bbox, Severity, SuppressionHit } from "../
 export interface CollectorOptions {
   maxElements: number;
   includeInfo: boolean;
-  /** null = every rule */
+  /** null = every rule allowed in this condition */
   rules: string[] | null;
+  /** Rendering condition being measured. Some rules only exist here. */
+  condition: string;
 }
 
 export interface CollectorOutput {
@@ -606,6 +608,50 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     );
   }
 
+  // ---------- rule: text wider than its own box ----------
+  //
+  // Box-based rules miss this: a fixed-width container keeps its width while
+  // the text inside spills out, so sibling rects never intersect. This is the
+  // defect pseudo-localization exists to expose.
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!displayed(el)) continue;
+    if (el.children.length > 0) continue; // leaf text containers only
+    const text = ownText(el);
+    if (!text) continue;
+    const s = styleOf(el);
+    if (s.overflowX !== "visible") continue;
+    const b = rectOf(el);
+    if (b.width < 20) continue;
+
+    let textWidth = 0;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      textWidth = range.getBoundingClientRect().width;
+    } catch {
+      continue;
+    }
+    if (textWidth <= b.width + 2) continue;
+
+    const overflowBy = Math.round(textWidth - b.width);
+    emit(
+      "text-spills-outside-box",
+      overflowBy > 8 ? "major" : "minor",
+      0.85,
+      el,
+      {
+        boxWidth: Math.round(b.width),
+        textWidth: Math.round(textWidth),
+        overflowBy,
+        whiteSpace: s.whiteSpace,
+        text: text.slice(0, 80),
+      },
+      "O texto é mais largo que a própria caixa e não é cortado, então está invadindo o que vem depois. Isso acontece em outros idiomas?",
+    );
+  }
+
   // ---------- rule: overlap between static siblings ----------
 
   const byParent = new Map<Element, Element[]>();
@@ -792,6 +838,67 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
       },
       "A página tem rolagem horizontal. É intencional (carrossel full-bleed) ou algum elemento está estourando?",
     );
+  }
+
+  // ---------- high contrast deductions ----------
+  //
+  // Forced colors replaces author colours with system colours and stops
+  // painting shadows and background images. Anything distinguished ONLY by
+  // those two things disappears for users who need high contrast.
+  //
+  // Measured under normal rendering on purpose: under forced-colors the UA
+  // already sets box-shadow to none, so the evidence would be unobservable.
+
+  {
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (!displayed(el)) continue;
+      const s = styleOf(el);
+      const b = rectOf(el);
+      if (area(b) < 400) continue;
+
+      const borders = [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth];
+      const styles = [s.borderTopStyle, s.borderRightStyle, s.borderBottomStyle, s.borderLeftStyle];
+      let hasBorder = false;
+      for (let k = 0; k < 4; k++) {
+        if (parseFloat(borders[k]) > 0 && styles[k] !== "none" && styles[k] !== "hidden") hasBorder = true;
+      }
+
+      if (wanted("forced-colors-shadow-only") && s.boxShadow && s.boxShadow !== "none" && !hasBorder) {
+        const content = ownText(el).length > 0 || descendantsHaveText(el);
+        const interactive = el.matches(INTERACTIVE);
+        if (content || interactive) {
+          emit(
+            "forced-colors-shadow-only",
+            "major",
+            0.75,
+            el,
+            { boxShadow: s.boxShadow, borderWidth: borders.join("/"), text: ownText(el).slice(0, 60) || null },
+            "A separação deste elemento parece vir só de box-shadow, que o modo de alto contraste não pinta. Ele continua distinguível?",
+          );
+        }
+      }
+
+      if (wanted("forced-colors-background-image") && s.backgroundImage.indexOf("url(") !== -1) {
+        const ariaHidden = el.getAttribute("aria-hidden") === "true";
+        const presentation = el.getAttribute("role") === "presentation";
+        const hasLabel =
+          ownText(el).length > 0 ||
+          Boolean(el.getAttribute("aria-label")) ||
+          Boolean(el.getAttribute("title")) ||
+          Boolean(el.textContent && el.textContent.trim());
+        if (!ariaHidden && !presentation && !hasLabel) {
+          emit(
+            "forced-colors-background-image",
+            "major",
+            0.7,
+            el,
+            { backgroundImage: s.backgroundImage.slice(0, 120), width: b.width, height: b.height },
+            "Este elemento parece ser um ícone desenhado como background-image sem rótulo acessível. O alto contraste não pinta background-image: o ícone some?",
+          );
+        }
+      }
+    }
   }
 
   return {

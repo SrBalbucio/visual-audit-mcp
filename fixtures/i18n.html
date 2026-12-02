@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: i18n</title>
+    <style>
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #111111;
+        font-family: Arial, Helvetica, sans-serif;
+        padding: 24px;
+      }
+      p { margin: 0 0 12px; }
+
+      /* Fits in English, spills once every word grows ~40%. */
+      .label {
+        display: inline-block;
+        width: 160px;
+        white-space: nowrap;
+        background: #f4f4f4;
+      }
+
+      /* Fits at 16px root, spills when the user raises text size to 200%. */
+      .rem-label {
+        display: inline-block;
+        width: 100px;
+        font-size: 1rem;
+        white-space: nowrap;
+        background: #eef4ff;
+      }
+    </style>
+  </head>
+  <body>
+    <p><span class="label">Order total amount</span> R$ 129,90</p>
+    <p><span class="rem-label">Delivery</span> 2 days</p>
+  </body>
+</html>

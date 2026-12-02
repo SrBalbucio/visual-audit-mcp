@@ -10,6 +10,21 @@ export type Severity = "critical" | "major" | "minor" | "info";
 
 export type Mode = "fast" | "deep";
 
+/**
+ * A condition is a rendering environment the page is audited under.
+ *
+ * "Different conditions" is the whole point of the server, but it is also the
+ * fastest way to make the cost explode. So conditions are explicit, finite and
+ * each one declares exactly which rules are meaningful inside it.
+ */
+export type ConditionId = "default" | "pseudo-i18n" | "text-zoom";
+
+export const CONDITION_LABEL: Record<ConditionId, string> = {
+  default: "default rendering",
+  "pseudo-i18n": "pseudo-localized (+40% text)",
+  "text-zoom": "text zoom 200%",
+};
+
 export interface Viewport {
   width: number;
   height: number;
@@ -92,6 +107,9 @@ export interface Finding {
   atViewport: { width: number; height: number };
   evidence: Record<string, unknown>;
   question: string;
+  /** Which rendering condition produced this observation. */
+  condition: ConditionId;
+  conditionLabel: string;
   /** Every viewport where this exact condition was observed. */
   viewportLabels: string[];
   /** Widths in px, deduped and sorted. */
@@ -120,6 +138,8 @@ export interface TriageStats {
   suppressed: number;
   /** Findings whose suppression expired, so they came back. */
   suppressionExpired: number;
+  /** Observations per condition, so it is clear what was actually exercised. */
+  byCondition: Record<string, number>;
 }
 
 export interface AuditResult {
@@ -153,6 +173,8 @@ export interface Config {
   passes: number;
   mode: Mode;
   determinism: "strict" | "best-effort";
+  /** Rendering conditions to audit under. Each one costs a full viewport sweep. */
+  conditions: ConditionId[];
   budget: { maxFindings: number; maxImages: number };
   auth: { storageState: string | null };
   browser: {
@@ -177,6 +199,7 @@ export const DEFAULT_CONFIG: Config = {
   passes: 2,
   mode: "fast",
   determinism: "strict",
+  conditions: ["default"],
   budget: { maxFindings: 40, maxImages: 10 },
   auth: { storageState: null },
   browser: { mode: "launch", cdpEndpoint: null, executablePath: null },

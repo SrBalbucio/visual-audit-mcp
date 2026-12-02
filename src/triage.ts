@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import type { Bbox, Finding, RawFinding, Severity, TriageStats } from "./types.js";
+import { CONDITION_LABEL } from "./types.js";
+import type { Bbox, ConditionId, Finding, RawFinding, Severity, TriageStats } from "./types.js";
 import { isExpired, matchSidecar, type SuppressionEntry } from "./suppress.js";
 
 export interface RawEntry {
   raw: RawFinding;
   viewport: { width: number; height: number; label: string };
+  condition: ConditionId;
   pass: number;
 }
 
@@ -32,8 +34,8 @@ function hash(input: string, len: number): string {
   return createHash("sha1").update(input).digest("hex").slice(0, len);
 }
 
-function idKey(raw: RawFinding): string {
-  return [raw.rule, raw.element.selector, raw.element.component ?? ""].join("|");
+function idKey(raw: RawFinding, condition: ConditionId): string {
+  return [raw.rule, raw.element.selector, raw.element.component ?? "", condition].join("|");
 }
 
 function fingerprint(raw: RawFinding): string {
@@ -67,16 +69,18 @@ export function triage(
     unstable: 0,
     suppressed: 0,
     suppressionExpired: 0,
+    byCondition: {},
   };
 
   // 1. dedupe inside (viewport, pass)
   const seen = new Set<string>();
   const deduped: RawEntry[] = [];
   for (const entry of entries) {
-    const key = `${entry.viewport.label}#${entry.pass}#${fingerprint(entry.raw)}`;
+    const key = `${entry.condition}@${entry.viewport.label}#${entry.pass}#${fingerprint(entry.raw)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(entry);
+    stats.byCondition[entry.condition] = (stats.byCondition[entry.condition] ?? 0) + 1;
   }
   stats.afterDedupe = deduped.length;
 
@@ -99,7 +103,7 @@ export function triage(
         hit = null;
       } else if (hit.mode === "ignore") {
         stats.suppressed += 1;
-        suppressedIds.add("f_" + hash(idKey(entry.raw), 8));
+        suppressedIds.add("f_" + hash(idKey(entry.raw, entry.condition), 8));
         continue;
       }
     }
@@ -119,7 +123,7 @@ export function triage(
   }
   const groups = new Map<string, Group>();
   for (const entry of kept) {
-    const key = idKey(entry.raw);
+    const key = idKey(entry.raw, entry.condition);
     let group = groups.get(key);
     if (!group) {
       group = { entries: [], viewports: new Map() };
@@ -167,6 +171,8 @@ export function triage(
       atViewport: { width: first.viewport.width, height: first.viewport.height },
       evidence: first.raw.evidence,
       question: first.raw.question,
+      condition: first.condition,
+      conditionLabel: CONDITION_LABEL[first.condition] ?? first.condition,
       viewportLabels: labels.sort(),
       viewportWidths: Array.from(new Set(widths)).sort((a, b) => a - b),
       suppression: first.raw.suppression,
@@ -198,6 +204,9 @@ export function triage(
     let s = SEVERITY_WEIGHT[f.severity] * f.confidence;
     if (!f.stable) s *= 0.45;
     if (f.viewportWidths.length === 1 && f.viewportWidths[0] !== 1440) s *= 1.2;
+    // A condition-provoked finding only exists because we went looking for it.
+    // That is exactly the kind of bug that survives many sessions unobserved.
+    if (f.condition !== "default") s *= 1.25;
     if (f.element.source) s *= 1.05;
     return s;
   };

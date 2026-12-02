@@ -73,6 +73,7 @@ cp visual-audit.config.example.json visual-audit.config.json
 |---|---|
 | `visual_audit` | Renderiza a URL na matriz de viewports e devolve o índice ranqueado de findings. Sem imagens. |
 | `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento. É onde se gasta token. |
+| `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
@@ -92,11 +93,47 @@ cp visual-audit.config.example.json visual-audit.config.json
 | `element-offscreen` | major | Elemento inteiramente fora da viewport, fora de scroller |
 | `document-horizontal-overflow` | major | Rolagem horizontal, com os culpados |
 | `text-truncated` | info | Ellipsis / line-clamp escondendo texto |
+| `text-spills-outside-box` | major | Texto mais largo que a própria caixa, sem clip (o bug de i18n) |
+| `forced-colors-shadow-only` | minor | Separação do elemento vem só de `box-shadow`, que o alto contraste não pinta |
+| `forced-colors-background-image` | major | Ícone que só existe como `background-image`, sem rótulo acessível |
 | `tiny-hit-target` | info | Alvo de toque < 24×24 (WCAG 2.5.8) |
 | `visually-hidden-pattern` | info | Padrão `.sr-only` detectado (para não confundir com bug) |
 
 Modo `fast` (default): 1 passe, só regras acima de `info`, até 6 viewports.
 Modo `deep`: `passes` completos, regras `info`, até `maxViewports`.
+
+## Condições (v2)
+
+Uma condição é um ambiente de renderização diferente. O ponto do servidor é justamente "diferentes
+condições", mas isso é também a forma mais rápida de estourar o custo — então condições são
+**explícitas, finitas, e cada uma declara quais regras fazem sentido dentro dela**.
+
+| Condição | O que faz | Regras |
+|---|---|---|
+| `default` | renderização normal | todas |
+| `pseudo-i18n` | acentua cada letra e infla cada palavra em ~40% | só geometria |
+| `text-zoom` | `html { font-size: 200% }` (WCAG 1.4.4) | só geometria |
+
+```jsonc
+{ "conditions": ["default", "pseudo-i18n"] }
+```
+
+Cada condição custa uma varredura completa de viewports. O finding ganha `condition` e
+`conditionLabel`, e o id inclui a condição — o mesmo elemento pode ter problemas distintos em
+idiomas distintos, e eles não devem colapsar.
+
+### Por que `forced-colors` não é uma condição
+
+Testado empiricamente: sob `forced-colors: active`, o Chrome aplica `box-shadow: none` **no próprio
+computed style**. A evidência some antes de você poder olhar. Então as duas regras de alto contraste
+são **dedutivas** e rodam em renderização normal: "sua única separação é uma sombra" e "este ícone
+só existe como background-image". Mais barato, determinístico e correto — sem varredura extra.
+
+### Por que `reduced-motion` também não
+
+Comparar com/sem animação é flake por construção, e um bug fantasma é pior que um bug não achado.
+O determinismo já neutraliza movimento antes de medir, então não há ganho em observar o estado
+animado.
 
 ## Supressões — e o problema de produção
 
@@ -171,8 +208,14 @@ roda `passes` vezes com recarga entre eles; só o reprodutível vira `stable`.
 
 ## Roadmap
 
-- **v2** — `forced-colors`, `reduced-motion`, pseudo-localização (inflar strings em ~40%), zoom 200%.
 - **v3** — WebKit/Firefox + divergência entre engines; crawl interno; baseline opcional.
+- **`visual_apply`** — injeta um style via CDP para validar um fix antes de tocar no arquivo
+  (herdado do plano antigo; o `visual_recheck` já fecha o loop depois do fix, isto fecharia antes).
+- **Tailwind / CSS-in-JS attribution** — hoje a origem vem do fiber do React em dev builds;
+  utilities do Tailwind precisam de source map próprio.
+- **Re-audit incremental pós-HMR** — reavaliar só as subárvores sujas em vez de recarregar.
+- **Não vamos fazer**: auditoria passiva contínua anexada a toda resposta de tool. Viola a fronteira
+  de "não ser meio de campo" e enche o contexto sem o modelo ter pedido.
 
 ## Estrutura
 

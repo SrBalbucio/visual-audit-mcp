@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AuditResult, Config, Finding } from "./types.js";
 import { ATTR_EXPECT, ATTR_IGNORE } from "./types.js";
 import { rulesCatalog, runAudit } from "./audit.js";
+import { inspectElement } from "./inspect.js";
 import { captureCrops } from "./report.js";
 import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
@@ -60,6 +61,8 @@ function toIndex(result: AuditResult): unknown {
       reproduced: f.reproduced,
       stable: f.stable,
       viewportWidths: f.viewportWidths,
+      condition: f.condition,
+      conditionLabel: f.conditionLabel,
       selector: f.element.selector,
       component: f.element.component,
       source: f.element.source,
@@ -87,6 +90,8 @@ function toDetail(finding: Finding): unknown {
     bbox: finding.bbox,
     atViewport: finding.atViewport,
     viewportWidths: finding.viewportWidths,
+    condition: finding.condition,
+    conditionLabel: finding.conditionLabel,
     evidence: finding.evidence,
     cluster: finding.cluster,
     suppression: finding.suppression,
@@ -122,6 +127,14 @@ export function registerTools(server: McpServer, state: ServerState): void {
           .optional()
           .describe(`Restrict to specific rules. Available: ${rulesCatalog().join(", ")}.`),
         maxFindings: z.number().int().min(1).max(500).optional().describe("Budget of findings to return (default from config, 40)."),
+        conditions: z
+          .array(z.enum(["default", "pseudo-i18n", "text-zoom"]))
+          .optional()
+          .describe(
+            "Rendering conditions to audit under. Each one costs a full viewport sweep. " +
+              "pseudo-i18n inflates every word by 40% to find layouts that only work in English; " +
+              "text-zoom scales the root font to 200%. Default: config (['default']).",
+          ),
         viewports: z
           .array(
             z.object({
@@ -142,6 +155,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
           mode: args.mode,
           rules: args.rules ?? null,
           maxFindings: args.maxFindings,
+          conditions: args.conditions,
           viewports: args.viewports
             ? args.viewports.map((v) => ({ width: v.width, height: v.height, dpr: v.dpr ?? 1, label: v.label ?? `w${v.width}` }))
             : "auto",
@@ -371,6 +385,44 @@ export function registerTools(server: McpServer, state: ServerState): void {
         }
 
         return { content: [json(lintSuppressions(sidecar, cache, new Date()))] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------- inspect
+  server.registerTool(
+    "visual_inspect",
+    {
+      title: "Explain why an element renders the way it does",
+      description:
+        "The companion to visual_audit: audit answers WHAT looked wrong, this answers WHY. " +
+        "Returns the computed styles, the box metrics, the ancestor colour chain, and every CSS rule " +
+        "that matches the selector with its origin (file:line in the project). It does not resolve " +
+        "which rule wins — specificity, order and !important are left for you to judge from the evidence.",
+      inputSchema: {
+        url: z.string().describe("Absolute URL, path relative to baseUrl, or local HTML file path."),
+        selector: z.string().describe("CSS selector. Reuse the selector reported by a finding."),
+        properties: z
+          .array(z.string())
+          .optional()
+          .describe("Computed properties to include. Defaults to a curated layout/colour set."),
+        viewport: z
+          .object({ width: z.number().int().min(240), height: z.number().int().min(240) })
+          .optional()
+          .describe("Viewport to render at. Default 1440x900; match the finding's viewport for a responsive bug."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await inspectElement(state.cfg, {
+          url: args.url,
+          selector: args.selector,
+          properties: args.properties,
+          viewport: args.viewport,
+        });
+        return { content: [json(result)] };
       } catch (err) {
         return fail(err);
       }
