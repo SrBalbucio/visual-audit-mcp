@@ -63,5 +63,13 @@
     "storybook",
     "playwright"
   ],
-  "author": "João Gabriel <srbalbuciogf@gmail.com>"
+  "author": "João Gabriel <srbalbuciogf@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SrBalbucio/visual-audit-mcp.git"
+  },
+  "homepage": "https://github.com/SrBalbucio/visual-audit-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/SrBalbucio/visual-audit-mcp/issues"
+  }
 }
