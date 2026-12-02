@@ -6,6 +6,7 @@ import { rulesCatalog, runAudit } from "./audit.js";
 import { inspectElement } from "./inspect.js";
 import { compareEngines } from "./compare.js";
 import { crawl } from "./crawl.js";
+import { applyFix } from "./apply.js";
 import { captureCrops } from "./report.js";
 import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
@@ -500,6 +501,59 @@ export function registerTools(server: McpServer, state: ServerState): void {
           thresholdPx: args.thresholdPx,
           maxDivergences: args.maxDivergences,
         });
+        return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // ----------------------------------------------------------------- apply
+  server.registerTool(
+    "visual_apply",
+    {
+      title: "Try a CSS fix on the live page before editing files",
+      description:
+        "Takes a hypothesis as CSS declarations, applies them to the element(s) in a throwaway page, and " +
+        "re-measures at the same viewports and condition where the finding was observed. Reports whether the " +
+        "target observation disappeared AND whether new observations appeared elsewhere (collateral). " +
+        "It also captures the computed value before and after each declaration: an inline style can lose to an " +
+        "!important rule, and a patch that applies but changes nothing would otherwise look like a fix. " +
+        "Nothing is written to disk — this validates the hypothesis, then you edit the real file.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Session from visual_audit/crawl. Defaults to the most recent."),
+        findingIds: z
+          .array(z.string())
+          .optional()
+          .describe("Findings you are trying to fix. Their viewports and condition are reused. Omit to keep the whole session."),
+        patches: z
+          .array(
+            z.object({
+              selector: z.string().describe("CSS selector. Reuse a finding's selector."),
+              declarations: z
+                .record(z.string())
+                .describe('CSS declarations, e.g. {"width": "auto", "overflow": "visible"}.'),
+            }),
+          )
+          .min(1)
+          .describe("The hypothesis. Applied as inline styles, so it beats ordinary author rules."),
+        mode: z.enum(["fast", "deep"]).optional().describe("Verification mode. Default fast (1 pass)."),
+      },
+    },
+    async (args) => {
+      try {
+        const session = latestSession(state, args.sessionId);
+        const result = await applyFix(
+          state.cfg,
+          {
+            session,
+            findingIds: args.findingIds,
+            patches: args.patches,
+            mode: args.mode,
+          },
+          (audit) => remember(state, audit),
+        );
+
         return { content: [json(result)] };
       } catch (err) {
         return fail(err);

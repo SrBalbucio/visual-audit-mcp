@@ -19,6 +19,9 @@
       /* 1. texto exatamente da cor do fundo */
       .invisible-text { color: #ffffff; }
 
+      /* 1b. mesma coisa, mas com !important: um patch inline NAO vence */
+      .important-white { color: #ffffff !important; }
+
       /* 2. conteudo com altura zero */
       .collapsed { height: 0; overflow: hidden; }
 
@@ -77,6 +80,10 @@
 
     <section>
       <p class="invisible-text">Este texto e branco sobre fundo branco e deve sumir.</p>
+    </section>
+
+    <section>
+      <p class="important-white">Texto branco com !important (patch inline nao vence).</p>
     </section>
 
     <section>

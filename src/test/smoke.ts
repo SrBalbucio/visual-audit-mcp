@@ -18,6 +18,7 @@ import { scanArtifacts } from "../doctor.js";
 import { inspectElement } from "../inspect.js";
 import { compareEngines } from "../compare.js";
 import { crawl } from "../crawl.js";
+import { applyFix } from "../apply.js";
 import { disposeBrowser } from "../driver/session.js";
 import type { Viewport } from "../types.js";
 
@@ -327,6 +328,82 @@ async function main(): Promise<void> {
       root,
       `divergences: ${fillCompare.layoutDivergences.map((d) => `${d.kind}:${d.delta.dh}`).join(", ")}`,
     );
+  });
+
+  // ------------------------------------------------------------------- apply
+  const applyBase = await runAudit(config, { url: broken, mode: "fast", viewports: [vp(1024)] });
+  const whiteTarget = applyBase.findings.find(
+    (f) => f.rule === "text-same-as-background" && f.element.classes.includes("invisible-text"),
+  );
+  const importantTarget = applyBase.findings.find(
+    (f) => f.rule === "text-same-as-background" && f.element.classes.includes("important-white"),
+  );
+
+  const goodFix = await applyFix(config, {
+    session: applyBase,
+    findingIds: [whiteTarget!.id],
+    patches: [{ selector: ".invisible-text", declarations: { color: "#111111" } }],
+  });
+
+  check("apply reports the target observation as fixed", () => {
+    assert.equal(goodFix.target[0]?.status, "fixed", JSON.stringify(goodFix.target));
+    assert.equal(goodFix.effective, true);
+  });
+
+  check("apply proves the declaration changed the computed value", () => {
+    const effect = goodFix.applied[0]?.declarations[0];
+    assert.ok(effect, "no declaration effect recorded");
+    assert.equal(effect.changed, true);
+    assert.equal(effect.before, "rgb(255, 255, 255)");
+    assert.equal(effect.after, "rgb(17, 17, 17)");
+  });
+
+  check("apply says nothing was written to disk", () => {
+    assert.match(goodFix.note, /Nothing was written to disk/);
+  });
+
+  const inertFix = await applyFix(config, {
+    session: applyBase,
+    findingIds: [importantTarget!.id],
+    patches: [{ selector: ".important-white", declarations: { color: "#111111" } }],
+  });
+
+  check("apply detects a declaration that loses to !important", () => {
+    const effect = inertFix.applied[0]?.declarations[0];
+    assert.ok(effect, "no declaration effect recorded");
+    assert.equal(effect.changed, false, `changed=${effect.changed} after=${effect.after}`);
+    assert.equal(inertFix.target[0]?.status, "still-present");
+    assert.match(inertFix.note, /had no effect/);
+  });
+
+  const missingFix = await applyFix(config, {
+    session: applyBase,
+    findingIds: [whiteTarget!.id],
+    patches: [{ selector: ".does-not-exist", declarations: { color: "red" } }],
+  });
+
+  check("apply flags a selector that matched nothing", () => {
+    assert.equal(missingFix.applied[0]?.matched, 0);
+    assert.equal(missingFix.effective, false);
+    assert.equal(missingFix.target[0]?.status, "still-present");
+  });
+
+  // The classic bad fix: "resolve" low contrast by turning the text pure
+  // white. The target disappears and a worse defect appears in its place.
+  const collateralTarget = applyBase.findings.find((f) => f.element.classes.includes("brand-low"));
+  const collateral = await applyFix(config, {
+    session: applyBase,
+    findingIds: [collateralTarget!.id],
+    patches: [{ selector: ".brand-low", declarations: { color: "#ffffff" } }],
+  });
+
+  check("apply catches a 'fix' that creates a worse defect on the same element", () => {
+    assert.equal(collateral.target[0]?.status, "fixed", JSON.stringify(collateral.target));
+    assert.ok(
+      collateral.regressions.some((r) => r.rule === "text-same-as-background"),
+      `regressions: ${collateral.regressions.map((r) => r.rule).join(", ") || "none"}`,
+    );
+    assert.match(collateral.note, /new observation/);
   });
 
   // ------------------------------------------------------------------- crawl

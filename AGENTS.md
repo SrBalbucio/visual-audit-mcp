@@ -53,6 +53,12 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
   breakpoints também. Não adicione chamada de CDP fora de `engine === "chromium"` sem fallback.
 - O coletor deve rodar **idêntico** em todos os engines. Nada de ramo condicional por engine dentro
   das regras: o objetivo é medir a diferença do engine, não criá-la.
+- **`visual_apply` não pode escrever arquivo.** Ele existe para testar hipótese em página descartável.
+  Se um dia precisar persistir algo, isso vira outra tool com outro nome e confirmação explícita.
+- O hook `transform` de `runAudit` roda **a cada pass**, depois de `stabilize` (ou seja, o documento
+  já recarregou). Qualquer patch aplicado nele precisa ser idempotente.
+- Declaração CSS aplicada como inline **perde para `!important`**. Nunca reporte "fixed" baseado só
+  no fato de o patch ter sido escrito: compare o computado antes/depois. É o que o `changed` faz.
 - **`getComputedStyle().height` nunca devolve `auto`** — devolve o valor usado em px. Qualquer
   heurística de "este ancestral tem altura definida?" baseada nisso está errada. Foi por isso que a
   regra de `fill-available` migrou para sintoma observado (altura ≈ viewport + conteúdo quase vazio).

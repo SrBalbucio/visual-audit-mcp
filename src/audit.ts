@@ -104,6 +104,12 @@ export interface AuditOptions {
   engine?: EngineId;
   /** Capture per-element layout so two engines can be compared. */
   captureLayout?: boolean;
+  /**
+   * Runs after the page is settled and before measuring. Used by visual_apply
+   * to patch styles and see what happens; runs again on every pass, because
+   * each pass reloads the document.
+   */
+  transform?: (page: Page) => Promise<void>;
 }
 
 export async function runAudit(cfg: Config, options: AuditOptions): Promise<AuditResult> {
@@ -177,6 +183,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
         await page.setViewportSize({ width: viewport.width, height: viewport.height }).catch(() => {});
         await applyCondition(page, condition);
         await stabilize(page, cfg.determinism);
+        if (options.transform) await options.transform(page);
 
         const result = await page.evaluate(collectInPage, collectorOptions);
         elementsScanned = Math.max(elementsScanned, result.meta.elementsScanned);

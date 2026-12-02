@@ -84,6 +84,7 @@ cp visual-audit.config.example.json visual-audit.config.json
 | `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
 | `visual_compare` | Renderiza em dois engines (default chromium vs webkit) e reporta divergência de layout por elemento + findings que só existem em um deles. A mais cara: roda a auditoria duas vezes. |
 | `visual_crawl` | Descobre as rotas do próprio site (links, same-site, profundidade limitada), audita todas e **agrega defeitos entre rotas**. `dryRun:true` lista as rotas sem auditar. |
+| `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve em disco.** |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
@@ -312,6 +313,43 @@ descobre as rotas do próprio site e varre tudo.
 Custo: ~3s por rota sequencial, dividido pela concorrência. Rode `dryRun` primeiro para saber no
 que vai gastar.
 
+## Validar um fix antes de editar
+
+```jsonc
+visual_apply({
+  findingIds: ["f_1a2b3c4d"],
+  patches: [{ "selector": ".lead", "declarations": { "color": "#111111" } }]
+})
+```
+
+Aplica como inline style na página descartável, re-mede nas mesmas viewports e condições onde o
+finding foi observado, e devolve três coisas:
+
+1. `target[].status` — `fixed` / `still-present`.
+2. `applied[].declarations[].changed` — o valor computado **realmente mudou**?
+3. `regressions` — findings que apareceram depois do patch.
+
+### Duas armadilhas que isso cobre
+
+**Patch que aplica mas não vence.** Um inline style perde para `!important`. Sem checar o valor
+computado antes/depois, a ferramenta diria "aplicado" e você concluiria "resolvido" sem ter mudado
+nada. Por isso cada declaração carrega `before`, `after` e `changed`:
+
+```jsonc
+{ "property": "color", "before": "rgb(255,255,255)", "after": "rgb(255,255,255)", "changed": false }
+```
+→ e o `note` avisa que o veredito pode ser enganoso.
+
+**Fix que cria defeito pior.** O caso clássico: "resolver" contraste baixo deixando o texto branco.
+O alvo some e aparece `text-same-as-background` no mesmo elemento:
+
+```jsonc
+"target":      [{ "status": "fixed" }],
+"regressions": [{ "rule": "text-same-as-background" }]
+```
+
+`visual_apply` não escreve nada em disco. Ele valida a hipótese; a edição do arquivo é sua.
+
 ## Limitações conhecidas
 
 - Cross-engine suporta dois engines por vez (Chromium, WebKit, Firefox).
@@ -327,8 +365,6 @@ que vai gastar.
 ## Roadmap
 
 - **baseline opcional** — diff temporal da mesma engine, além do diff entre engines.
-- **`visual_apply`** — injeta um style via CDP para validar um fix antes de tocar no arquivo
-  (herdado do plano antigo; o `visual_recheck` já fecha o loop depois do fix, isto fecharia antes).
 - **Tailwind / CSS-in-JS attribution** — hoje a origem vem do fiber do React em dev builds;
   utilities do Tailwind precisam de source map próprio.
 - **Re-audit incremental pós-HMR** — reavaliar só as subárvores sujas em vez de recarregar.
