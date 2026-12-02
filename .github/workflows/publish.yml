@@ -108,9 +108,8 @@ jobs:
           fi
 
           code="$(curl -sS -o /tmp/exchange.json -w '%{http_code}' \
-            -X POST https://registry.npmjs.org/-/npm/v1/oidc/token/exchange \
-            -H 'content-type: application/json' \
-            --data "{\"id_token\":\"${id_token}\"}")" || true
+            -X POST "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/visual-audit-mcp" \
+            -H "Authorization: Bearer ${id_token}")" || true
 
           echo "exchange status: $code"
           echo "exchange body: $(head -c 400 /tmp/exchange.json 2>/dev/null)"
@@ -131,7 +130,7 @@ jobs:
             echo "::notice::visual-audit-mcp@${version} is already on the public registry"
             exit 0
           fi
-          npm publish --registry https://registry.npmjs.org --access public
+          npm publish --registry https://registry.npmjs.org --access public --loglevel verbose
 
       - name: Publish to the internal registry
         if: ${{ inputs.dry_run != true }}
