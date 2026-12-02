@@ -65,8 +65,11 @@ export async function waitQuiet(page: Page, timeoutMs: number): Promise<void> {
   await page
     .waitForLoadState("load", { timeout: Math.min(timeoutMs, 15_000) })
     .catch(() => {});
+  // Apps with analytics or keep-alive never go idle. Waiting the full budget
+  // on every navigation is the difference between a 12s audit and a 60s one,
+  // and the extra wait buys nothing: stabilize() settles fonts and images after.
   await page
-    .waitForLoadState("networkidle", { timeout: Math.min(timeoutMs, 8_000) })
+    .waitForLoadState("networkidle", { timeout: Math.min(timeoutMs, 3_000) })
     .catch(() => {
       /* polling apps never go idle — that is fine */
     });

@@ -47,6 +47,9 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   const SKIP_TAGS = new Set([
     "script", "style", "link", "meta", "head", "title", "template", "br",
+    // Never laid out as boxes: reporting them as zero-size is a structural
+    // false positive, not an observation.
+    "option", "optgroup", "datalist", "area", "map", "col", "colgroup",
     "source", "track", "param", "noscript", "svg", "path", "circle", "rect",
     "line", "polyline", "polygon", "g", "defs", "use", "symbol", "clippath",
     "lineargradient", "radialgradient", "stop", "text", "tspan",
@@ -433,7 +436,15 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     const size = parseFloat(s.fontSize) || 16;
     const weight = parseInt(s.fontWeight, 10) || 400;
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
-    const required = large ? 3 : 4.5;
+
+    // Icon fonts render ligature names as text ("lock", "check"). WCAG treats
+    // those as UI components (3:1), not text (4.5:1), and they are advisory
+    // rather than a readability problem, so they must not outrank real text.
+    const isIcon =
+      /material icons|material symbols|font ?awesome|phosphor|ionicons|lucide|feather|bootstrap-icons/i.test(s.fontFamily) ||
+      (el.tagName === "I" && /^[a-z_]{3,28}$/.test(text));
+
+    const required = isIcon ? 3 : large ? 3 : 4.5;
 
     if (fg.a < 0.05) {
       emit(
@@ -462,6 +473,7 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
           color: s.color,
           background: fmt(bg.color),
           backgroundFrom: bg.fromSelector,
+          gradientOrImage: bg.complex,
           ratio,
           text: text.slice(0, 80),
         },
@@ -471,7 +483,7 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     }
 
     if (ratio < required) {
-      const severity: Severity = ratio < 3 ? "major" : "minor";
+      const severity: Severity = isIcon ? "minor" : ratio < 3 ? "major" : "minor";
       emit(
         "low-contrast",
         severity,
@@ -486,9 +498,12 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
           required,
           fontSizePx: size,
           bold: weight >= 700,
+          iconLike: isIcon,
           text: text.slice(0, 80),
         },
-        `Contraste ${ratio}:1 (WCAG pede ${required}:1 para este tamanho). É uma escolha de marca ou uma regressão de estilo?` +
+        `Contraste ${ratio}:1 (WCAG pede ${required}:1 para ${
+          isIcon ? "componente de interface" : "este tamanho de texto"
+        }). É uma escolha de marca ou uma regressão de estilo?` +
           (bg.complex ? " Atenção: o fundo tem gradiente/imagem, a razão é estimada." : ""),
       );
     }
@@ -738,18 +753,30 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     if (!hit) continue;
     if (hit === el || el.contains(hit) || hit.contains(el)) continue;
     if (hit.tagName === "HTML" || hit.tagName === "BODY") continue;
+    const covererStyle = styleOf(hit);
+    const covererPosition = covererStyle.position;
+
+    // A fixed/sticky bar covering content is how mobile action bars work: the
+    // page reserves bottom padding and the user scrolls the control clear. That
+    // is not the same as an element permanently buried under normal-flow
+    // content, so it must not carry the same severity.
+    const overlayByDesign = covererPosition === "fixed" || covererPosition === "sticky";
+
     emit(
       "interactive-occluded",
-      "critical",
-      0.8,
+      overlayByDesign ? "info" : "critical",
+      overlayByDesign ? 0.5 : 0.8,
       el,
       {
         coverer: toRef(hit),
-        covererPosition: styleOf(hit).position,
-        covererZIndex: styleOf(hit).zIndex,
+        covererPosition,
+        covererZIndex: covererStyle.zIndex,
+        overlayByDesign,
         bbox: b,
       },
-      "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
+      overlayByDesign
+        ? `Um elemento ${covererPosition} cobre este controle na posição atual. Verifique se ele pode ser rolado para fora da barra; se não puder, é um bug.`
+        : "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
     );
   }
 

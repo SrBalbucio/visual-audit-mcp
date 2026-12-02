@@ -212,8 +212,51 @@ export function triage(
   };
   merged.sort((a, b) => score(b) - score(a));
 
-  const findings = merged.slice(0, opts.maxFindings);
-  const overflow = merged.slice(opts.maxFindings);
+  // Budget with diversity.
+  //
+  // A plain global cut lets one rule crowd out everything else: on a real app,
+  // 13 of 15 slots went to low-contrast and the clipped/overflow findings that
+  // matter never reached the model. Round-robin across rules guarantees every
+  // rule gets its strongest findings in before any rule gets seconds.
+  const pickDiverse = (sorted: Finding[], budget: number): { kept: Finding[]; overflow: Finding[] } => {
+    if (sorted.length <= budget) return { kept: sorted, overflow: [] };
+
+    const byRule = new Map<string, Finding[]>();
+    for (const f of sorted) {
+      let list = byRule.get(f.rule);
+      if (!list) {
+        list = [];
+        byRule.set(f.rule, list);
+      }
+      list.push(f);
+    }
+
+    const groups = Array.from(byRule.values()).sort((a, b) => score(b[0]) - score(a[0]));
+    const kept: Finding[] = [];
+    let round = 0;
+
+    while (kept.length < budget) {
+      let added = false;
+      for (const group of groups) {
+        if (round >= group.length) continue;
+        if (kept.length >= budget) break;
+        kept.push(group[round]);
+        added = true;
+      }
+      if (!added) break;
+      round += 1;
+    }
+
+    const keptIds = new Set(kept.map((f) => f.id));
+    return {
+      kept: sorted.filter((f) => keptIds.has(f.id)),
+      overflow: sorted.filter((f) => !keptIds.has(f.id)),
+    };
+  };
+
+  const selection = pickDiverse(merged, opts.maxFindings);
+  const findings = selection.kept;
+  const overflow = selection.overflow;
   stats.truncated = overflow.length;
   for (const f of overflow) {
     stats.truncatedByRule[f.rule] = (stats.truncatedByRule[f.rule] ?? 0) + 1;

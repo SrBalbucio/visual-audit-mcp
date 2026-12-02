@@ -165,23 +165,33 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
   const layout: LayoutFrame[] = [];
   let elementsScanned = 0;
 
-  for (const viewport of viewports) {
-    for (const condition of conditions) {
-      const rules = resolveRules(condition, options.rules);
-      if (rules.length === 0) continue;
+  for (const condition of conditions) {
+    const rules = resolveRules(condition, options.rules);
+    if (rules.length === 0) continue;
 
-      const collectorOptions: CollectorOptions = {
-        maxElements: 4000,
-        includeInfo,
-        rules,
-        condition,
-        captureLayout: Boolean(options.captureLayout),
-      };
+    const collectorOptions: CollectorOptions = {
+      maxElements: 4000,
+      includeInfo,
+      rules,
+      condition,
+      captureLayout: Boolean(options.captureLayout),
+    };
 
-      for (let pass = 1; pass <= passes; pass++) {
-        await reload();
+    for (let pass = 1; pass <= passes; pass++) {
+      for (let index = 0; index < viewports.length; index++) {
+        const viewport = viewports[index];
+
+        // One navigation per pass, not one per viewport. Reloading for every
+        // width is what made a single story take a minute: the app never goes
+        // network-idle, so each reload burned the full quiet budget. Resizing
+        // the same document is also closer to what a user does.
+        const freshDocument = index === 0;
+        if (freshDocument) {
+          await reload();
+          await applyCondition(page, condition);
+        }
+
         await page.setViewportSize({ width: viewport.width, height: viewport.height }).catch(() => {});
-        await applyCondition(page, condition);
         await stabilize(page, cfg.determinism);
         if (options.transform) await options.transform(page);
 

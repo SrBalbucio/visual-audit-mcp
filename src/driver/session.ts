@@ -169,10 +169,19 @@ export async function openPage(
 }
 
 export async function disposeBrowser(): Promise<void> {
-  for (const [, entry] of shared) {
-    await entry.browser.close().catch(() => {});
-  }
+  const entries = Array.from(shared.values());
   shared.clear();
+
+  // A browser close() can hang when a context still has a navigation in flight.
+  // Never let shutdown become the reason a CLI run appears to freeze: bound it.
+  await Promise.all(
+    entries.map(async (entry) => {
+      await Promise.race([
+        entry.browser.close().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    }),
+  );
 }
 
 export function diagnoseBrowser(): {

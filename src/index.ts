@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadConfig } from "./config.js";
@@ -37,6 +38,14 @@ async function main(): Promise<void> {
     process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
   };
 
+  // CLI mode always exits explicitly: a stuck browser close or a lingering
+  // handle must not turn a finished run into a frozen terminal.
+  const finish = async (): Promise<never> => {
+    await disposeBrowser();
+    await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+    process.exit(0);
+  };
+
   if (flag("--audit")) {
     const url = value("--audit");
     if (!url) {
@@ -44,8 +53,7 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     write(await runAudit(config, { url, mode: flag("--deep") ? "deep" : "fast", engine }));
-    await disposeBrowser();
-    return;
+    return finish();
   }
 
   if (flag("--crawl")) {
@@ -54,16 +62,28 @@ async function main(): Promise<void> {
       log("--crawl needs a URL");
       process.exit(2);
     }
+    // --routes-file accepts a JSON array of URLs, or a plain text file with one
+    // per line. Useful for sitemaps, Storybook indexes, or a hand-picked list.
+    const routesFile = value("--routes-file");
+    let routes: string[] | undefined;
+    if (routesFile) {
+      const raw = fs.readFileSync(routesFile, "utf8").trim();
+      routes = raw.startsWith("[")
+        ? (JSON.parse(raw) as string[])
+        : raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    }
+
     write(
       await crawl(config, {
         url,
+        routes,
         dryRun: flag("--dry-run"),
         maxRoutes: value("--max-routes") ? Number(value("--max-routes")) : undefined,
+        concurrency: value("--concurrency") ? Number(value("--concurrency")) : undefined,
         engine,
       }),
     );
-    await disposeBrowser();
-    return;
+    return finish();
   }
 
   if (flag("--compare")) {
@@ -78,8 +98,7 @@ async function main(): Promise<void> {
         engines: [engine, (value("--against") ?? "webkit") as EngineId],
       }),
     );
-    await disposeBrowser();
-    return;
+    return finish();
   }
 
   const state: ServerState = { cfg: config, configSource: source, sessions: new Map() };
