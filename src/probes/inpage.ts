@@ -905,6 +905,123 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     }
   }
 
+  // ---------- rule: fill-available against an indefinite height ----------
+  //
+  // WebKit resolves `height: -webkit-fill-available` against the initial
+  // containing block when the ancestor chain has no definite height, so the
+  // element gets viewport-sized instead of collapsing to its content. Chromium
+  // resolves the same declaration to `auto`. Measured: 16px vs 590px on a
+  // 600px viewport, taking the document from 600px to 2746px tall.
+  //
+  // The declaration has to be read from the stylesheets: by the time you look
+  // at the computed style, WebKit may have already resolved it to a number.
+
+  if (wanted("fill-available-indefinite-height")) {
+    const fillSelectors: string[] = [];
+    try {
+      const collect = (rules: CSSRuleList): void => {
+        for (let i = 0; i < rules.length && fillSelectors.length < 200; i++) {
+          const rule: any = rules[i];
+          if (rule.selectorText && rule.style) {
+            const declares =
+              String(rule.style.getPropertyValue("height") || "").indexOf("-webkit-fill-available") !== -1 ||
+              String(rule.style.getPropertyValue("min-height") || "").indexOf("-webkit-fill-available") !== -1 ||
+              String(rule.style.getPropertyValue("max-height") || "").indexOf("-webkit-fill-available") !== -1;
+            if (declares) fillSelectors.push(rule.selectorText);
+          }
+          if (rule.cssRules) collect(rule.cssRules as CSSRuleList);
+        }
+      };
+      const sheets = Array.from(document.styleSheets);
+      for (const sheet of sheets) {
+        try {
+          if (sheet.cssRules) collect(sheet.cssRules);
+        } catch {
+          /* cross-origin: unreachable */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    const INLINE_FILL = /(min-|max-)?height\s*:\s*-webkit-fill-available/i;
+
+    if (fillSelectors.length > 0 || document.querySelector("[style*='-webkit-fill-available']")) {
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
+        if (el.tagName === "HTML" || el.tagName === "BODY") continue;
+
+        let matchedSelector: string | null = null;
+        const inline = el.getAttribute("style");
+        if (inline && INLINE_FILL.test(inline)) matchedSelector = "inline";
+        if (!matchedSelector) {
+          for (let k = 0; k < fillSelectors.length; k++) {
+            try {
+              if (el.matches(fillSelectors[k])) {
+                matchedSelector = fillSelectors[k];
+                break;
+              }
+            } catch {
+              /* invalid selector */
+            }
+          }
+        }
+        if (!matchedSelector) continue;
+
+        const b = rectOf(el);
+        const viewportH = window.innerHeight;
+        if (b.height < 40 || viewportH <= 0) continue;
+
+        // How much content does this element actually have? For a leaf text
+        // node the range rect is exact; scrollHeight is useless here because
+        // the stretched box is its own content area.
+        let contentH = 0;
+        if (el.children.length === 0) {
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            contentH = range.getBoundingClientRect().height;
+          } catch {
+            contentH = 0;
+          }
+        } else {
+          contentH = (el as HTMLElement).scrollHeight || 0;
+        }
+        if (contentH <= 0) continue;
+
+        // The pathological resolution: the element becomes roughly viewport
+        // tall while holding almost nothing. A legitimate `fill-available`
+        // fills its parent and keeps meaningful content, so it clears both
+        // gates. This is the discriminator between c1/c5/c6/c7 and c2/c4 in
+        // fixtures/fill-available.html.
+        const nearViewport = b.height >= viewportH * 0.5;
+        const mostlyEmpty = b.height > contentH * 2.5;
+        if (!nearViewport || !mostlyEmpty) continue;
+
+        emit(
+          "fill-available-indefinite-height",
+          "major",
+          0.85,
+          el,
+          {
+            declaredBy: matchedSelector,
+            height: Math.round(b.height),
+            contentHeight: Math.round(contentH),
+            emptySpace: Math.round(b.height - contentH),
+            viewportHeight: viewportH,
+            ratioOfViewport: Math.round((b.height / viewportH) * 100) / 100,
+            computedHeight: styleOf(el).height,
+            documentHeight: document.documentElement.scrollHeight,
+            note: "Chromium resolves this declaration to auto; WebKit resolves it against the viewport.",
+          },
+          "Este elemento usa height:-webkit-fill-available sem ancestral de altura definida e virou quase do " +
+            `tamanho da viewport (${Math.round(b.height)}px) com quase nenhum conteúdo (${Math.round(contentH)}px). ` +
+            "No WebKit isso vira overflow permanente. É intencional (app shell full-screen) ou o layout só funciona no Chromium?",
+        );
+      }
+    }
+  }
+
   // ---------- layout fingerprint (cross-engine comparison) ----------
   //
   // Captured here, not in a second probe, so the selectors are guaranteed to be

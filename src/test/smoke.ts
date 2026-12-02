@@ -17,6 +17,7 @@ import { runAudit } from "../audit.js";
 import { scanArtifacts } from "../doctor.js";
 import { inspectElement } from "../inspect.js";
 import { compareEngines } from "../compare.js";
+import { crawl } from "../crawl.js";
 import { disposeBrowser } from "../driver/session.js";
 import type { Viewport } from "../types.js";
 
@@ -34,6 +35,7 @@ config.suppress = {
 };
 
 const vp = (width: number): Viewport => ({ width, height: 900, dpr: 1, label: `w${width}` });
+const vp600 = (width: number): Viewport => ({ width, height: 600, dpr: 1, label: `w${width}` });
 
 let failures = 0;
 let passes = 0;
@@ -281,6 +283,87 @@ async function main(): Promise<void> {
       assert.ok(typeof d.delta.dw === "number", "missing delta");
       if (d.kind === "root") assert.ok(Number.isFinite(d.score));
     }
+  });
+
+  // -------------------------------------------- -webkit-fill-available bug
+  const fillPath = path.join(root, "fixtures", "fill-available.html");
+  const fillWebkit = await runAudit(config, {
+    url: fillPath,
+    engine: "webkit",
+    mode: "fast",
+    viewports: [vp600(800)],
+  });
+
+  check("detects -webkit-fill-available that escapes to viewport height", () => {
+    const hits = fillWebkit.findings.filter((f) => f.rule === "fill-available-indefinite-height");
+    assert.equal(
+      hits.length,
+      4,
+      `got ${hits.length}: ${hits.map((h) => String(h.evidence.declaredBy)).join(", ")}`,
+    );
+    assert.ok(
+      hits.every((h) => Number(h.evidence.height) >= 500),
+      `heights: ${hits.map((h) => h.evidence.height).join(",")}`,
+    );
+  });
+
+  check("does not flag fill-available resolved against a defined parent", () => {
+    const declared = fillWebkit.findings
+      .filter((f) => f.rule === "fill-available-indefinite-height")
+      .map((f) => String(f.evidence.declaredBy));
+    assert.ok(!declared.includes(".c2 .fill"), "flagged the flex case (definite height)");
+    assert.ok(!declared.includes(".c4 .abs"), "flagged the absolute case (inset:0)");
+  });
+
+  const fillCompare = await compareEngines(config, {
+    url: fillPath,
+    engines: ["chromium", "webkit"],
+    viewports: [vp600(800)],
+    mode: "fast",
+  });
+  check("cross-engine diff flags the runaway height even without a rule", () => {
+    const root = fillCompare.layoutDivergences.find((d) => d.kind === "root" && d.delta.dh > 500);
+    assert.ok(
+      root,
+      `divergences: ${fillCompare.layoutDivergences.map((d) => `${d.kind}:${d.delta.dh}`).join(", ")}`,
+    );
+  });
+
+  // ------------------------------------------------------------------- crawl
+  const site = path.join(root, "fixtures", "site", "index.html");
+  const dry = await crawl(config, { url: site, dryRun: true, maxRoutes: 10 });
+
+  check("crawl discovers same-site routes without auditing them", () => {
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.audited, 0);
+    const paths = dry.routes.map((r) => r.path.replaceAll(path.sep, "/"));
+    assert.ok(paths.some((p) => p.endsWith("/a.html")), paths.join(", "));
+    assert.ok(paths.some((p) => p.endsWith("/nested/c.html")), paths.join(", "));
+    assert.ok(!paths.some((p) => p.includes("example.com")), "followed an external link");
+    assert.ok(!paths.some((p) => p.endsWith(".png")), "followed an asset");
+  });
+
+  const sweep = await crawl(config, { url: site, maxRoutes: 10 });
+
+  console.log(
+    `  crawl: ${sweep.audited} routes audited -> ${sweep.summary.findingsTotal} findings, ` +
+      `${sweep.clusters.length} clusters, ${sweep.durationMs}ms`,
+  );
+
+  check("crawl audits every route and keeps a session per route", () => {
+    assert.ok(sweep.audited >= 4, `audited ${sweep.audited}`);
+    assert.ok(
+      sweep.routes.every((r) => Boolean(r.sessionId) || Boolean(r.error)),
+      "a route came back without a session",
+    );
+    assert.ok(sweep.summary.findingsTotal > 0, "no findings across the site");
+  });
+
+  check("crawl aggregates one defect across routes instead of duplicating it", () => {
+    const shared = sweep.clusters.find((c) => c.rule === "text-same-as-background");
+    assert.ok(shared, `clusters: ${sweep.clusters.map((c) => c.rule).join(", ")}`);
+    assert.equal(shared?.routes, 4, `routes = ${shared?.routes}`);
+    assert.equal(shared?.instances, 4, `instances = ${shared?.instances}`);
   });
 
   // --------------------------------------------------------- production guard

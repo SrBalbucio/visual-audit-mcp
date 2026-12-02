@@ -36,6 +36,7 @@ const RULES_GEOMETRY = [
   "document-horizontal-overflow",
   "text-truncated",
   "text-spills-outside-box",
+  "fill-available-indefinite-height",
   "tiny-hit-target",
   "visually-hidden-pattern",
 ];

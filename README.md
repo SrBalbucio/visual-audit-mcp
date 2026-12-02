@@ -83,6 +83,7 @@ cp visual-audit.config.example.json visual-audit.config.json
 | `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento. É onde se gasta token. |
 | `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
 | `visual_compare` | Renderiza em dois engines (default chromium vs webkit) e reporta divergência de layout por elemento + findings que só existem em um deles. A mais cara: roda a auditoria duas vezes. |
+| `visual_crawl` | Descobre as rotas do próprio site (links, same-site, profundidade limitada), audita todas e **agrega defeitos entre rotas**. `dryRun:true` lista as rotas sem auditar. |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
@@ -105,6 +106,7 @@ cp visual-audit.config.example.json visual-audit.config.json
 | `text-spills-outside-box` | major | Texto mais largo que a própria caixa, sem clip (o bug de i18n) |
 | `forced-colors-shadow-only` | minor | Separação do elemento vem só de `box-shadow`, que o alto contraste não pinta |
 | `forced-colors-background-image` | major | Ícone que só existe como `background-image`, sem rótulo acessível |
+| `fill-available-indefinite-height` | major | `height:-webkit-fill-available` sem ancestral definido virou tamanho de viewport (bug de WebKit) |
 | `tiny-hit-target` | info | Alvo de toque < 24×24 (WCAG 2.5.8) |
 | `visually-hidden-pattern` | info | Padrão `.sr-only` detectado (para não confundir com bug) |
 
@@ -259,9 +261,58 @@ alvo a reutiliza **verbatim**, para que as duas capturas fiquem alinhadas.
 - Descoberta de breakpoints cai para leitura de CSSOM (sem CDP): funciona para CSS same-origin.
 - Attach mode é CDP, portanto só Chromium.
 
+### O bug do `-webkit-fill-available` (WebKit)
+
+Um dos motivos desta ferramenta existir. Quando a cadeia de ancestrais não tem altura definida,
+WebKit resolve `height: -webkit-fill-available` contra o **initial containing block**; Chromium
+resolve para `auto`. O elemento não colapsa: ele vira do tamanho da viewport, e o documento cresce
+indefinidamente.
+
+Medido em `fixtures/fill-available.html`, viewport 800×600:
+
+| Caso | Chromium | WebKit |
+|---|---|---|
+| `height:100%` em pais `auto` | 16px | **590px** |
+| `grid-template-rows:1fr` com altura auto | 16px | **590px** |
+| `min-height:-webkit-fill-available` em flex auto | 16px | **590px** |
+| `overflow:auto` sem altura | 16px | **590px** |
+| flex com `height:200px` (definido) | 190px | 190px ✅ |
+| `position:absolute; inset:0` (definido) | 118px | 110px ✅ |
+
+Documento: 600px no Chromium, **2746px** no WebKit.
+
+A regra é baseada em **sintoma observado**, não em teoria: declara `fill-available` para altura
+**e** ficou com pelo menos metade da altura da viewport **e** tem menos de 40% disso em conteúdo.
+Os dois casos legítimos acima passam ilesos. Por isso ela só dispara onde o bug se manifesta —
+para detectar a incompatibilidade antes de abrir o Safari, use `visual_compare`, que compara contra
+o Chromium e aponta o `dh` de ~574px como causa-raiz.
+
+## Crawl
+
+Uma URL por chamada não cobre um app de 20 rotas: o modelo vai esquecer metade. `visual_crawl`
+descobre as rotas do próprio site e varre tudo.
+
+```jsonc
+{ "url": "http://localhost:5173", "dryRun": true }              // só lista as rotas
+{ "url": "http://localhost:5173", "maxRoutes": 15, "maxDepth": 2 }
+```
+
+- **Same-site apenas**: segue links (`<a href>`), filtra assets por extensão, ignora `#`, `mailto:`,
+  `tel:`, `_blank` e `download`. Para `file://`, restringe ao mesmo diretório.
+- **Bounded**: `maxRoutes` (default 10) e `maxDepth` (default 2). `exclude: ["/logout"]` evita
+  rotas destrutivas.
+- **Mais conservador que `visual_audit`**: 3 viewports e 15 findings por rota. Aumente explicitamente.
+- **Agrega entre rotas**: o mesmo defeito em 4 páginas vira **1 cluster com `routes: 4`**, não 4
+  findings. `sampleId` aponta para um finding real, então `visual_describe` continua funcionando.
+- **Cada rota tem seu `sessionId`**, então você pode aprofundar só na página que interessa.
+
+Custo: ~3s por rota (uma auditoria + descoberta). É multiplicativo, então `dryRun` primeiro.
+
 ## Limitações conhecidas
 
 - Cross-engine suporta dois engines por vez (Chromium, WebKit, Firefox).
+- O crawl segue **links**, não um router. SPAs que só trocam estado por `history.pushState` sem
+  `<a href>` não são descobertas — passe `routes` explicitamente nesse caso.
 - No WebKit/Firefox a atribuição de cascata não tem `arquivo:linha` (sem CDP).
 - Uma rota por chamada. Sem crawl, sem interação automática.
 - Contraste sobre gradiente/imagem é **estimado** — o finding fica com `confidence` baixa e um aviso.
@@ -271,7 +322,6 @@ alvo a reutiliza **verbatim**, para que as duas capturas fiquem alinhadas.
 
 ## Roadmap
 
-- **crawl interno** — descobrir rotas em vez de uma URL por chamada.
 - **baseline opcional** — diff temporal da mesma engine, além do diff entre engines.
 - **`visual_apply`** — injeta um style via CDP para validar um fix antes de tocar no arquivo
   (herdado do plano antigo; o `visual_recheck` já fecha o loop depois do fix, isto fecharia antes).

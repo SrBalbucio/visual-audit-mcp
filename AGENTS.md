@@ -53,6 +53,13 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
   breakpoints também. Não adicione chamada de CDP fora de `engine === "chromium"` sem fallback.
 - O coletor deve rodar **idêntico** em todos os engines. Nada de ramo condicional por engine dentro
   das regras: o objetivo é medir a diferença do engine, não criá-la.
+- **`getComputedStyle().height` nunca devolve `auto`** — devolve o valor usado em px. Qualquer
+  heurística de "este ancestral tem altura definida?" baseada nisso está errada. Foi por isso que a
+  regra de `fill-available` migrou para sintoma observado (altura ≈ viewport + conteúdo quase vazio).
+- Em WebKit, `-webkit-fill-available` **propaga** o tamanho para o pai, então "filho maior que o pai"
+  também não serve como detector. O discriminador que funciona está descrito no bloco da regra.
+- O crawl é **same-site por links**: nada de `pushState` sem `<a href>`, nada de formulário, nada de
+  rota atrás de login sem `storageState`. Não transforme isso num crawler genérico.
 - Texto que estoura a própria caixa **não** aparece nas regras baseadas em box: os retângulos dos
   irmãos não se cruzam. É por isso que `text-spills-outside-box` usa `Range.getBoundingClientRect()`.
 

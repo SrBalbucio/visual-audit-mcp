@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: -webkit-fill-available</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: Arial, sans-serif; font-size: 14px; }
+
+      .case { border-bottom: 2px solid #888888; padding: 4px; }
+
+      /* 1. chain of percentage heights with auto ancestors (REPRODUCES) */
+      .c1 { height: 100%; }
+      .c1 .inner { height: -webkit-fill-available; background: #ffeeee; }
+
+      /* 2. flex column with a definite height (does NOT reproduce) */
+      .c2 { display: flex; flex-direction: column; height: 200px; }
+      .c2 .body { flex: 1 1 auto; overflow: auto; }
+      .c2 .fill { height: -webkit-fill-available; background: #eeffee; }
+
+      /* 3. width fills an inline-block: harmless, must not be flagged */
+      .c3 { display: inline-block; }
+      .c3 .w { width: -webkit-fill-available; white-space: nowrap; background: #eeeeff; }
+
+      /* 4. absolute with inset:0 (definite via the containing block) */
+      .c4 { position: relative; height: 120px; }
+      .c4 .abs { position: absolute; inset: 0; height: -webkit-fill-available; background: #ffffe0; }
+
+      /* 5. grid 1fr with auto height (REPRODUCES) */
+      .c5 { display: grid; grid-template-rows: 1fr; }
+      .c5 .g { height: -webkit-fill-available; background: #ffeeff; }
+
+      /* 6. min-height inside a flex row with auto height (REPRODUCES) */
+      .c6 { display: flex; }
+      .c6 .m { min-height: -webkit-fill-available; background: #eeffff; }
+
+      /* 7. scroller with auto height (REPRODUCES) */
+      .c7 { overflow: auto; }
+      .c7 .s { height: -webkit-fill-available; background: #ffffdd; }
+    </style>
+  </head>
+  <body>
+    <div class="case c1"><div class="inner">c1 fill</div></div>
+    <div class="case c2"><div class="body"><div class="fill">c2 fill</div></div></div>
+    <div class="case c3"><span class="w">c3 fill available width text</span></div>
+    <div class="case c4"><div class="abs">c4 abs fill</div></div>
+    <div class="case c5"><div class="g">c5 grid fill</div></div>
+    <div class="case c6"><div class="m">c6 min-height fill</div></div>
+    <div class="case c7"><div class="s">c7 scroller fill</div></div>
+  </body>
+</html>

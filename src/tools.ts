@@ -5,6 +5,7 @@ import { ATTR_EXPECT, ATTR_IGNORE } from "./types.js";
 import { rulesCatalog, runAudit } from "./audit.js";
 import { inspectElement } from "./inspect.js";
 import { compareEngines } from "./compare.js";
+import { crawl } from "./crawl.js";
 import { captureCrops } from "./report.js";
 import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
@@ -27,6 +28,18 @@ function json(payload: unknown): Content {
 function fail(error: unknown): { content: Content[]; isError: true } {
   const message = error instanceof Error ? error.message : String(error);
   return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+}
+
+const MAX_SESSIONS = 40;
+
+/** Keep a bounded set of audits so visual_describe/recheck can address them. */
+function remember(state: ServerState, audit: AuditResult): void {
+  state.sessions.set(audit.sessionId, audit);
+  while (state.sessions.size > MAX_SESSIONS) {
+    const oldest = state.sessions.keys().next().value as string | undefined;
+    if (!oldest) break;
+    state.sessions.delete(oldest);
+  }
 }
 
 function latestSession(state: ServerState, sessionId?: string): AuditResult {
@@ -167,13 +180,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
             ? args.viewports.map((v) => ({ width: v.width, height: v.height, dpr: v.dpr ?? 1, label: v.label ?? `w${v.width}` }))
             : "auto",
         });
-        state.sessions.set(result.sessionId, result);
-        // Keep the session map bounded.
-        while (state.sessions.size > 8) {
-          const oldest = state.sessions.keys().next().value as string | undefined;
-          if (!oldest) break;
-          state.sessions.delete(oldest);
-        }
+        remember(state, result);
         return { content: [json(toIndex(result))] };
       } catch (err) {
         return fail(err);
@@ -493,6 +500,59 @@ export function registerTools(server: McpServer, state: ServerState): void {
           thresholdPx: args.thresholdPx,
           maxDivergences: args.maxDivergences,
         });
+        return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // ----------------------------------------------------------------- crawl
+  server.registerTool(
+    "visual_crawl",
+    {
+      title: "Discover the app's routes and audit all of them",
+      description:
+        "Same-site crawl: follows links from the start URL (bounded depth and count), audits every route, and " +
+        "aggregates defects ACROSS routes — one root cause with a route count instead of N duplicates. " +
+        "Use dryRun:true first to see which routes it would visit without paying for any audit. " +
+        "For a single page use visual_audit; this is the whole-app sweep. " +
+        "Each route gets its own sessionId, so visual_describe still works per page. " +
+        "Cost is roughly routes x a single audit, so it is capped harder (3 viewports, 15 findings per route).",
+      inputSchema: {
+        url: z.string().describe("Start URL (absolute, relative to baseUrl, or a local HTML file)."),
+        dryRun: z.boolean().optional().describe("Only discover and list routes. No auditing. Cheap."),
+        routes: z
+          .array(z.string())
+          .optional()
+          .describe("Explicit route list. Skips discovery entirely — use when you know the routes."),
+        maxRoutes: z.number().int().min(1).max(50).optional().describe("Cap on routes to visit. Default 10."),
+        maxDepth: z.number().int().min(0).max(4).optional().describe("How many link hops from the start. Default 2."),
+        include: z.array(z.string()).optional().describe("Only follow URLs containing one of these substrings."),
+        exclude: z.array(z.string()).optional().describe("Never follow URLs containing these substrings (e.g. /logout)."),
+        mode: z.enum(["fast", "deep"]).optional().describe("Audit mode per route. Default fast."),
+        engine: z.enum(["chromium", "webkit", "firefox"]).optional().describe("Engine for both discovery and audit."),
+        maxFindingsPerRoute: z.number().int().min(1).max(100).optional().describe("Budget per route. Default 15."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await crawl(
+          state.cfg,
+          {
+            url: args.url,
+            dryRun: args.dryRun,
+            routes: args.routes,
+            maxRoutes: args.maxRoutes,
+            maxDepth: args.maxDepth,
+            include: args.include,
+            exclude: args.exclude,
+            mode: args.mode,
+            engine: args.engine,
+            maxFindingsPerRoute: args.maxFindingsPerRoute,
+          },
+          (audit) => remember(state, audit),
+        );
         return { content: [json(result)] };
       } catch (err) {
         return fail(err);
