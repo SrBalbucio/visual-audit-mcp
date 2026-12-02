@@ -58,6 +58,12 @@ export interface ElementRef {
 /** One element's layout fingerprint, captured for cross-engine comparison. */
 export interface LayoutItem {
   selector: string;
+  /**
+   * Index path from <body>, e.g. "2/0/3". Selectors are truncated for
+   * readability, so a deep element's selector is a suffix, not a prefix, of its
+   * ancestor's — ancestry cannot be recovered from them. This can.
+   */
+  path: string;
   tag: string;
   text: string | null;
   bbox: Bbox;

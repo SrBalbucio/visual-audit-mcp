@@ -34,6 +34,8 @@ export interface CompareOptions {
 
 export interface LayoutDivergence {
   selector: string;
+  /** Stable index path used for identity and ancestry. */
+  path: string;
   tag: string;
   text: string | null;
   /** Viewport of the representative (worst) occurrence. */
@@ -92,11 +94,16 @@ function findingKey(f: Finding): string {
   return `${f.rule}|${f.element.selector}|${f.condition}`;
 }
 
-function ancestorsOf(selector: string, present: Set<string>): string[] {
-  const parts = selector.split(" > ");
+/**
+ * Ancestry is computed on the index path, never on the selector: selectors are
+ * truncated for readability, so a deep element's selector is a suffix of its
+ * ancestor's and prefix matching silently fails.
+ */
+function ancestorsOf(path: string, present: Set<string>): string[] {
+  const parts = path.split("/");
   const out: string[] = [];
   for (let i = 1; i < parts.length; i++) {
-    const candidate = parts.slice(0, i).join(" > ");
+    const candidate = parts.slice(0, i).join("/");
     if (present.has(candidate)) out.push(candidate);
   }
   return out;
@@ -160,30 +167,28 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     if (!targetItems) continue;
 
     const [viewport, condition] = frameKey.split("|") as [string, ConditionId];
-    const baseMap = new Map(baseItems.map((i) => [i.selector, i]));
-    const targetMap = new Map(targetItems.map((i) => [i.selector, i]));
-    const present = new Set<string>();
-    for (const sel of baseMap.keys()) present.add(sel);
-    for (const sel of targetMap.keys()) present.add(sel);
+    const baseMap = new Map(baseItems.map((i) => [i.path, i]));
+    const targetMap = new Map(targetItems.map((i) => [i.path, i]));
 
     // size/line divergences first, so ancestry can be resolved against them
     const sized = new Set<string>();
-    for (const [selector, item] of baseMap) {
-      const other = targetMap.get(selector);
+    for (const [path, item] of baseMap) {
+      const other = targetMap.get(path);
       if (!other) continue;
       elementsCompared += 1;
       const dw = round(other.bbox.width - item.bbox.width);
       const dh = round(other.bbox.height - item.bbox.height);
       const lines = other.lineCount - item.lineCount;
-      if (Math.abs(dw) >= threshold || Math.abs(dh) >= threshold || lines !== 0) sized.add(selector);
+      if (Math.abs(dw) >= threshold || Math.abs(dh) >= threshold || lines !== 0) sized.add(path);
     }
 
-    for (const [selector, item] of baseMap) {
-      const other = targetMap.get(selector);
+    for (const [path, item] of baseMap) {
+      const other = targetMap.get(path);
 
       if (!other) {
         divergences.push({
-          selector,
+          selector: item.selector,
+          path,
           tag: item.tag,
           text: item.text,
           viewport,
@@ -208,10 +213,11 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
         // A descendant that also changed means this element is probably a
         // consequence of the child's intrinsic size, not the cause.
         const hasDivergentDescendant = Array.from(sized).some(
-          (candidate) => candidate !== selector && candidate.startsWith(selector + " > "),
+          (candidate) => candidate !== path && candidate.startsWith(path + "/"),
         );
         divergences.push({
-          selector,
+          selector: item.selector,
+          path,
           tag: item.tag,
           text: item.text,
           viewport,
@@ -227,24 +233,27 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
       const shifted = Math.abs(dx) >= threshold || Math.abs(dy) >= threshold;
       if (!shifted) continue;
 
-      const ancs = ancestorsOf(selector, sized);
+      const ancs = ancestorsOf(path, sized);
+      const causedByPath = ancs.length ? ancs[ancs.length - 1] : null;
       divergences.push({
-        selector,
+        selector: item.selector,
+        path,
         tag: item.tag,
         text: item.text,
         viewport,
         condition,
         delta: { dx, dy, dw, dh, lines },
         kind: "shifted",
-        causedBy: ancs.length ? ancs[ancs.length - 1] : null,
+        causedBy: causedByPath ? baseMap.get(causedByPath)?.selector ?? null : null,
         score: Math.max(Math.abs(dx), Math.abs(dy)),
       });
     }
 
-    for (const [selector, item] of targetMap) {
-      if (baseMap.has(selector)) continue;
+    for (const [path, item] of targetMap) {
+      if (baseMap.has(path)) continue;
       divergences.push({
-        selector,
+        selector: item.selector,
+        path,
         tag: item.tag,
         text: item.text,
         viewport,
@@ -266,12 +275,12 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     viewports: string[];
     conditions: ConditionId[];
   }
-  const bySelector = new Map<string, Merged>();
+  const byPath = new Map<string, Merged>();
 
   for (const entry of divergences) {
-    const existing = bySelector.get(entry.selector);
+    const existing = byPath.get(entry.path);
     if (!existing) {
-      bySelector.set(entry.selector, {
+      byPath.set(entry.path, {
         ...entry,
         viewports: [entry.viewport],
         conditions: [entry.condition],
@@ -293,7 +302,7 @@ export async function compareEngines(cfg: Config, options: CompareOptions): Prom
     }
   }
 
-  const merged = Array.from(bySelector.values()).map((entry) => ({
+  const merged = Array.from(byPath.values()).map((entry) => ({
     ...entry,
     viewports: entry.viewports.slice().sort(),
     conditions: Array.from(new Set(entry.conditions)),

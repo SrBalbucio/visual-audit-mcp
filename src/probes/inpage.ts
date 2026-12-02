@@ -1081,8 +1081,26 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
       }
 
       const node = el as HTMLElement;
+      const pathParts: number[] = [];
+      let walker: Element | null = el;
+      let guard = 0;
+      while (walker && walker !== document.body && guard++ < 64) {
+        const parent: Element | null = walker.parentElement;
+        if (!parent) break;
+        let index = 0;
+        for (let k = 0; k < parent.children.length; k++) {
+          if (parent.children[k] === walker) {
+            index = k;
+            break;
+          }
+        }
+        pathParts.unshift(index);
+        walker = parent;
+      }
+
       layout.push({
         selector: selectorOf(el),
+        path: pathParts.join("/"),
         tag: el.tagName.toLowerCase(),
         text: ownText(el).slice(0, 60) || null,
         bbox: b,

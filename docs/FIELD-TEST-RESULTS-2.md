@@ -77,3 +77,62 @@ vazia **não** significa que a UI está limpa. Erro de página + pouco texto con
 erro de página com conteúdo (analytics, fetch secundário) não conta.
 
 Coberto por teste: `fixtures/empty.html` precisa produzir `rendered: false` e o sinal.
+
+## Cross-engine (chromium vs webkit)
+
+10 páginas de admin, 3 larguras (375 / 768 / 1440), 584–1660 elementos comparados por página.
+
+| Página | roots | propagated | muda de linha |
+|---|---|---|---|
+| overview | 4 | 0 | 1 |
+| payment-methods | 5 | 9 | 1 |
+| certificates | 8 | 18 | 2 |
+| fiscal | 11 | 21 | 2 |
+| edgenodes | 11 | 12 | 1 |
+| users | 13 | 25 | 2 |
+| domain-orders | 27 | 52 | 3 |
+| cli-releases | 29 | 22 | 2 |
+| base-prices | 32 | 45 | 3 |
+| web-hosts | 11 | 25 | 1 |
+
+**114 de 151 roots estão em 375px.** É onde a divergência entre engines se concentra — e onde a
+responsividade do admin termina.
+
+### Composição dos roots
+
+| Natureza | Quantidade | Veredito |
+|---|---|---|
+| `code` / `kbd` (métrica de monoespaçada) | 41 | diferença real de fonte, cosmética |
+| controles nativos (`input`, `select`, `button`, `label`) | 43 | esperado em qualquer engine |
+| `div` / `span` / `p` (layout) | 54 | **investigar**, ver abaixo |
+
+### O caso confirmado
+
+`.hs-input` dentro do card de preços, em 1440px:
+
+```
+chromium: width 228.75px
+webkit:   width 467.50px   (2x)
+```
+
+Reproduzido fora do audit, resolvendo o mesmo elemento por caminho. É flexbox resolvendo o
+tamanho-base de forma diferente — compatível com a migração de `@hyper/style` v4 inacabada.
+
+### Bug que o cross-engine revelou na própria ferramenta
+
+A classificação `root` vs `propagated` usava prefixo de **seletor**, mas os seletores são truncados
+em 6 níveis: o seletor de um elemento profundo é um *sufixo* do seletor do ancestral, nunca um
+prefixo. Toda cadeia aninhada virava `root`.
+
+Correção: a captura de layout agora carrega um caminho de índices a partir de `<body>`
+(`4/0/1/0/3/...`), e ancestralidade é prefixo de caminho. Efeito nas mesmas 10 páginas:
+
+| Página | roots antes | roots depois |
+|---|---|---|
+| base-prices | 65 | 32 |
+| domain-orders | 75 | 27 |
+| cli-releases | 47 | 29 |
+| users | 34 | 13 |
+
+Enquanto a classificação estava errada, o relatório mandava investigar a árvore inteira em vez das
+causas.
