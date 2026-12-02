@@ -38,6 +38,18 @@ URL ──▶ breakpoints derivados do próprio CSS (bp-1 / bp / bp+1)
 
 Dois estágios é o que mantém a conta de tokens pagável. `visual_audit` nunca devolve imagem.
 
+## Para agentes
+
+`skills/visual-audit/SKILL.md` é o guia que o agente carrega: a invariante, o loop
+(audit → describe → inspect → apply → recheck), o custo de cada tool, como triar em
+real/intencional/ruído, e os anti-padrões.
+
+```bash
+cp -r skills/visual-audit ~/.claude/skills/          # ou .agents/skills/, .claude/skills/ do projeto
+```
+
+O servidor MCP é registrado separadamente (stdio). O SKILL.md não substitui a config.
+
 ## Instalação
 
 ```bash
