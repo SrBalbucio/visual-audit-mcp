@@ -6,6 +6,9 @@ Sem mudança de comportamento: esta versão existe para validar a publicação p
 
 - Primeiro release publicado pelo GitHub Actions em vez de manualmente, com o npmjs autenticado
   por **Trusted Publishing** (OIDC) em vez de token de longa duração.
+- **Documentação dividida**: o README caiu de 530 para 133 linhas e virou decisão em uma tela;
+  instalação, regras, fluxos, cross-engine, supressões, publicação e arquitetura foram para `docs/`,
+  com índice no README. Duas seções duplicadas sobre registrar no harness viraram uma.
 
 ## 1.1.1
 
