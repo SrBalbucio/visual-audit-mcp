@@ -15,6 +15,7 @@
   },
   "browser": {
     "mode": "launch",
+    "engine": "chromium",
     "cdpEndpoint": null,
     "executablePath": null
   },

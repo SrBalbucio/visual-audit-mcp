@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { Page } from "playwright-core";
-import type { AuditResult, ConditionId, Config, Signal, Viewport } from "./types.js";
+import type { AuditResult, ConditionId, Config, EngineId, LayoutFrame, Signal, Viewport } from "./types.js";
 import { openPage } from "./driver/session.js";
 import { stabilize, waitQuiet } from "./driver/determinism.js";
 import { buildViewports, discoverBreakpoints } from "./discovery/breakpoints.js";
@@ -100,6 +100,9 @@ export interface AuditOptions {
   conditions?: ConditionId[];
   maxFindings?: number;
   mode?: "fast" | "deep";
+  engine?: EngineId;
+  /** Capture per-element layout so two engines can be compared. */
+  captureLayout?: boolean;
 }
 
 export async function runAudit(cfg: Config, options: AuditOptions): Promise<AuditResult> {
@@ -112,7 +115,8 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     options.conditions && options.conditions.length ? options.conditions : cfg.conditions;
 
   const bootstrapViewport: Viewport = { width: 1440, height: 900, dpr: 1, label: "bootstrap" };
-  const opened = await openPage(cfg, bootstrapViewport);
+  const engine: EngineId = options.engine ?? cfg.browser.engine;
+  const opened = await openPage(cfg, bootstrapViewport, engine);
   const page = opened.page;
 
   const consoleErrors: string[] = [];
@@ -139,14 +143,19 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
 
   await reload();
 
-  const breakpoints = await discoverBreakpoints(page);
+  // Explicit viewports skip discovery entirely: no CDP call, no work on
+  // engines that do not have CDP, and no chance of a different matrix.
+  const explicitViewports = options.viewports && options.viewports !== "auto" ? options.viewports : null;
+  const breakpoints = explicitViewports
+    ? { derived: explicitViewports.map((v) => v.width), source: "explicit" as const }
+    : await discoverBreakpoints(page);
   const maxViewports = mode === "fast" ? Math.min(cfg.maxViewports, 6) : cfg.maxViewports;
   const viewports =
-    options.viewports && options.viewports !== "auto"
-      ? options.viewports
-      : buildViewports(breakpoints.derived.length ? breakpoints.derived : [375, 768, 1024, 1440], maxViewports);
+    explicitViewports ??
+    buildViewports(breakpoints.derived.length ? breakpoints.derived : [375, 768, 1024, 1440], maxViewports);
 
   const entries: RawEntry[] = [];
+  const layout: LayoutFrame[] = [];
   let elementsScanned = 0;
 
   for (const viewport of viewports) {
@@ -159,6 +168,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
         includeInfo,
         rules,
         condition,
+        captureLayout: Boolean(options.captureLayout),
       };
 
       for (let pass = 1; pass <= passes; pass++) {
@@ -169,6 +179,9 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
 
         const result = await page.evaluate(collectInPage, collectorOptions);
         elementsScanned = Math.max(elementsScanned, result.meta.elementsScanned);
+        if (pass === 1 && result.layout) {
+          layout.push({ viewport: viewport.label, condition, items: result.layout });
+        }
         for (const raw of result.findings) {
           entries.push({
             raw,
@@ -240,7 +253,8 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     url,
     mode,
     determinism: cfg.determinism,
-    browser: { kind: opened.browserKind, channel: opened.channel },
+    engine,
+    browser: { kind: opened.browserKind, channel: opened.channel, engine },
     viewports,
     breakpoints: { widths: breakpoints.derived, source: breakpoints.source },
     passes,
@@ -249,6 +263,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     stats,
     signals,
     elementsScanned,
+    layout: options.captureLayout ? layout : undefined,
   };
 
   return result;

@@ -46,7 +46,15 @@ npm run build
 npm test
 ```
 
-Requer Chrome/Chromium local (é detectado automaticamente) ou `npx playwright install chromium`.
+Requer Chrome/Chromium local (é detectado automaticamente) ou `npx playwright-core install chromium`.
+Para comparar com WebKit (o que usuários de Safari veem):
+
+```bash
+npx playwright-core install webkit    # ~62MB
+npx playwright-core install firefox   # opcional
+```
+
+No Windows, o WebKit do Playwright roda nativamente (não é tradução de outro engine).
 
 Registre no cliente MCP:
 
@@ -74,6 +82,7 @@ cp visual-audit.config.example.json visual-audit.config.json
 | `visual_audit` | Renderiza a URL na matriz de viewports e devolve o índice ranqueado de findings. Sem imagens. |
 | `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento. É onde se gasta token. |
 | `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
+| `visual_compare` | Renderiza em dois engines (default chromium vs webkit) e reporta divergência de layout por elemento + findings que só existem em um deles. A mais cara: roda a auditoria duas vezes. |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
@@ -197,9 +206,63 @@ Antes de medir: `document.fonts.ready`, imagens decodificadas, `networkidle` tol
 animações/transições zeradas, scroll no topo, dois frames de layout. Em modo `deep`, cada viewport
 roda `passes` vezes com recarga entre eles; só o reprodutível vira `stable`.
 
+## Cross-engine (WebKit)
+
+`visual_compare` renderiza a mesma página em dois engines. É a condição mais valiosa que existe,
+porque pega o que nenhum viewport pega: a página está "certa" e mesmo assim diferente.
+
+Duas evidências saem juntas:
+
+1. **Divergência de layout por elemento** — tamanho, altura e **número de linhas de texto**.
+2. **Findings que existem em só um engine** — `presentIn: "target"` é o bug específico do alvo.
+
+### O problema é a consequência, não a medição
+
+Quando um botão fica 3px mais alto no WebKit, **todo elemento abaixo dele desloca 3px**. Comparar
+posição absoluta gera centenas de "diferenças" que são todas o mesmo fato. Por isso toda divergência
+é classificada:
+
+| Classe | Significado |
+|---|---|
+| `root` | Tamanho ou quebra de linha mudou e **nenhum descendente** mudou. A causa provável. |
+| `propagated` | Mudou, mas um descendente também mudou. Provavelmente consequência. |
+| `shifted` | Só a posição mudou. Cascata vertical. **Resumido, no máximo 8 exemplos.** |
+| `missing` | O elemento existe em um engine e não no outro. |
+
+Medido na fixture `cross-engine.html` (1024px): **5 roots, 4 propagated, 1 shifted** — e os roots
+são exatamente os controles nativos e o `system-ui`.
+
+### O que realmente diverge (medido, não chutado)
+
+Testando dezenas de padrões "clássicos de Safari" (flex + `min-width:0`, `aspect-ratio`, `line-clamp`,
+`gap` com porcentagem, `position: sticky`, `clamp()`), a divergência foi **zero**. O WebKit atual é
+muito conformante nesses casos. Onde a divergência apareceu de verdade:
+
+- **Controles nativos** (UA stylesheet): `button` +4px de altura e −5.6px de largura, `input` −25px
+  de largura, `select` +9px de altura.
+- **`font-family: system-ui`** resolve para fontes diferentes → −3px de altura de linha.
+- **`<details>/<summary>`** → +3px e **uma linha de texto a menos** (quebra divergente).
+
+Ou seja: o valor não está em caçar bugs exóticos de layout, está em pegar que **seu design system
+assume métricas de UA que não são as mesmas em todo navegador**.
+
+### Custo e ajuste
+
+Roda a auditoria duas vezes — é a tool mais cara. `thresholdPx` (default 2px) controla o ruído;
+abaixar para 1px pega deriva subpixel e enche a lista. O baseline resolve a matriz de viewports e o
+alvo a reutiliza **verbatim**, para que as duas capturas fiquem alinhadas.
+
+### O que degrada no WebKit
+
+- `visual_inspect` no WebKit usa fallback via CSSOM: mesmos seletores e declarações, **sem
+  `arquivo:linha`** e sem stylesheets cross-origin. Para atribuição completa, inspecione no Chromium.
+- Descoberta de breakpoints cai para leitura de CSSOM (sem CDP): funciona para CSS same-origin.
+- Attach mode é CDP, portanto só Chromium.
+
 ## Limitações conhecidas
 
-- Só Chromium (multi-engine é fase 2, e habilita diff cross-engine).
+- Cross-engine suporta dois engines por vez (Chromium, WebKit, Firefox).
+- No WebKit/Firefox a atribuição de cascata não tem `arquivo:linha` (sem CDP).
 - Uma rota por chamada. Sem crawl, sem interação automática.
 - Contraste sobre gradiente/imagem é **estimado** — o finding fica com `confidence` baixa e um aviso.
 - `_debugSource` do React só existe em build de desenvolvimento.
@@ -208,7 +271,8 @@ roda `passes` vezes com recarga entre eles; só o reprodutível vira `stable`.
 
 ## Roadmap
 
-- **v3** — WebKit/Firefox + divergência entre engines; crawl interno; baseline opcional.
+- **crawl interno** — descobrir rotas em vez de uma URL por chamada.
+- **baseline opcional** — diff temporal da mesma engine, além do diff entre engines.
 - **`visual_apply`** — injeta um style via CDP para validar um fix antes de tocar no arquivo
   (herdado do plano antigo; o `visual_recheck` já fecha o loop depois do fix, isto fecharia antes).
 - **Tailwind / CSS-in-JS attribution** — hoje a origem vem do fiber do React em dev builds;

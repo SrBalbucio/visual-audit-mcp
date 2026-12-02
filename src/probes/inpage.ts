@@ -11,7 +11,7 @@
  * measurement is correct, not that the thing is a bug.
  */
 
-import type { RawFinding, ElementRef, Bbox, Severity, SuppressionHit } from "../types.js";
+import type { RawFinding, ElementRef, Bbox, Severity, SuppressionHit, LayoutItem } from "../types.js";
 
 export interface CollectorOptions {
   maxElements: number;
@@ -20,10 +20,14 @@ export interface CollectorOptions {
   rules: string[] | null;
   /** Rendering condition being measured. Some rules only exist here. */
   condition: string;
+  /** Capture a per-element layout fingerprint for cross-engine comparison. */
+  captureLayout?: boolean;
 }
 
 export interface CollectorOutput {
   findings: RawFinding[];
+  /** Present only when captureLayout was requested. */
+  layout?: LayoutItem[];
   meta: {
     elementsScanned: number;
     durationMs: number;
@@ -901,8 +905,50 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     }
   }
 
+  // ---------- layout fingerprint (cross-engine comparison) ----------
+  //
+  // Captured here, not in a second probe, so the selectors are guaranteed to be
+  // produced by the same algorithm the findings use. A mismatch between the two
+  // would silently break every cross-engine diff.
+
+  let layout: LayoutItem[] | undefined;
+  if (options.captureLayout) {
+    layout = [];
+    const LAYOUT_CAP = 3000;
+    for (let i = 0; i < elements.length && layout.length < LAYOUT_CAP; i++) {
+      const el = elements[i];
+      if (!displayed(el)) continue;
+      const b = rectOf(el);
+      if (b.width < 1 || b.height < 1) continue;
+
+      const leafText = el.children.length === 0 && ownText(el).length > 0;
+      let lineCount = 0;
+      if (leafText) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          lineCount = range.getClientRects().length;
+        } catch {
+          lineCount = 0;
+        }
+      }
+
+      const node = el as HTMLElement;
+      layout.push({
+        selector: selectorOf(el),
+        tag: el.tagName.toLowerCase(),
+        text: ownText(el).slice(0, 60) || null,
+        bbox: b,
+        clientWidth: node.clientWidth ?? 0,
+        clientHeight: node.clientHeight ?? 0,
+        lineCount,
+      });
+    }
+  }
+
   return {
     findings: out,
+    layout,
     meta: {
       elementsScanned: elements.length,
       durationMs: Date.now() - started,

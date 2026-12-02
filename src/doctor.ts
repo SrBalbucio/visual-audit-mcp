@@ -108,15 +108,27 @@ export async function runDoctor(
   });
 
   const browser = diagnoseBrowser();
+  const configuredEngine = cfg.browser.engine;
+  const engineInfo = browser.engines[configuredEngine];
+
   checks.push({
-    name: "chromium",
-    ok: Boolean(browser.executable) || browser.running || cfg.browser.mode === "attach",
+    name: `engine:${configuredEngine}`,
+    ok: cfg.browser.mode === "attach" ? true : engineInfo.installed || browser.running,
     detail:
       cfg.browser.mode === "attach"
-        ? `attach mode -> ${cfg.browser.cdpEndpoint ?? "(no endpoint set)"}`
-        : browser.executable
-          ? `found ${browser.executable}`
-          : "no local Chrome found; run `npx playwright install chromium` or set VISUAL_AUDIT_CHROME",
+        ? `attach mode (CDP) -> ${cfg.browser.cdpEndpoint ?? "(no endpoint set)"}`
+        : engineInfo.installed
+          ? `using ${engineInfo.executable}`
+          : `not installed; run \`npx playwright-core install ${configuredEngine}\``,
+  });
+
+  const available = (Object.keys(browser.engines) as Array<keyof typeof browser.engines>).filter(
+    (id) => browser.engines[id].installed,
+  );
+  checks.push({
+    name: "engines",
+    ok: available.length > 0,
+    detail: `installed: ${available.join(", ") || "none"} — cross-engine comparison needs two`,
   });
 
   checks.push({

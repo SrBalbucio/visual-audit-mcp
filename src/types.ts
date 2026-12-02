@@ -10,6 +10,8 @@ export type Severity = "critical" | "major" | "minor" | "info";
 
 export type Mode = "fast" | "deep";
 
+export type EngineId = "chromium" | "webkit" | "firefox";
+
 /**
  * A condition is a rendering environment the page is audited under.
  *
@@ -51,6 +53,24 @@ export interface ElementRef {
   source: SourceLocation | null;
   /** Short text preview of the element, if it owns text. */
   text: string | null;
+}
+
+/** One element's layout fingerprint, captured for cross-engine comparison. */
+export interface LayoutItem {
+  selector: string;
+  tag: string;
+  text: string | null;
+  bbox: Bbox;
+  clientWidth: number;
+  clientHeight: number;
+  /** Line boxes occupied by the element's own text. Wrapping diverges early. */
+  lineCount: number;
+}
+
+export interface LayoutFrame {
+  viewport: string;
+  condition: ConditionId;
+  items: LayoutItem[];
 }
 
 export interface Bbox {
@@ -147,15 +167,18 @@ export interface AuditResult {
   url: string;
   mode: Mode;
   determinism: "strict" | "best-effort";
-  browser: { kind: "launch" | "attach"; channel: string | null };
+  engine: EngineId;
+  browser: { kind: "launch" | "attach"; channel: string | null; engine: EngineId };
   viewports: Viewport[];
-  breakpoints: { widths: number[]; source: "css" | "fallback" };
+  breakpoints: { widths: number[]; source: "css" | "fallback" | "explicit" };
   passes: number;
   durationMs: number;
   findings: Finding[];
   stats: TriageStats;
   /** Non-finding diagnostics: console errors, layout shifts, page problems. */
   signals: Signal[];
+  /** Present only when layout capture was requested (cross-engine comparison). */
+  layout?: LayoutFrame[];
 }
 
 export interface Signal {
@@ -179,6 +202,8 @@ export interface Config {
   auth: { storageState: string | null };
   browser: {
     mode: "launch" | "attach";
+    /** Rendering engine. `attach` (CDP) only supports chromium. */
+    engine: EngineId;
     cdpEndpoint: string | null;
     /** Path to a Chrome/Chromium binary; null means auto-detect. */
     executablePath: string | null;
@@ -202,7 +227,7 @@ export const DEFAULT_CONFIG: Config = {
   conditions: ["default"],
   budget: { maxFindings: 40, maxImages: 10 },
   auth: { storageState: null },
-  browser: { mode: "launch", cdpEndpoint: null, executablePath: null },
+  browser: { mode: "launch", engine: "chromium", cdpEndpoint: null, executablePath: null },
   suppress: {
     sidecar: ".visual-audit/suppressions.json",
     cache: ".visual-audit/cache.json",

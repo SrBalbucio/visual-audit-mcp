@@ -46,6 +46,9 @@ export function loadConfig(cwd = process.cwd()): LoadedConfig {
   // Environment wins over the file: it is how you override per machine / CI.
   if (process.env.VISUAL_AUDIT_BASE_URL) config.baseUrl = process.env.VISUAL_AUDIT_BASE_URL;
   if (process.env.VISUAL_AUDIT_CHROME) config.browser.executablePath = process.env.VISUAL_AUDIT_CHROME;
+  if (process.env.VISUAL_AUDIT_ENGINE) {
+    config.browser.engine = process.env.VISUAL_AUDIT_ENGINE as Config["browser"]["engine"];
+  }
   if (process.env.VISUAL_AUDIT_CDP) {
     config.browser.mode = "attach";
     config.browser.cdpEndpoint = process.env.VISUAL_AUDIT_CDP;

@@ -16,6 +16,7 @@ import { loadConfig } from "../config.js";
 import { runAudit } from "../audit.js";
 import { scanArtifacts } from "../doctor.js";
 import { inspectElement } from "../inspect.js";
+import { compareEngines } from "../compare.js";
 import { disposeBrowser } from "../driver/session.js";
 import type { Viewport } from "../types.js";
 
@@ -200,6 +201,86 @@ async function main(): Promise<void> {
     const withSource = inspected.matched.find((m) => m.source && m.source.line > 0);
     assert.ok(withSource, `no rule carried file:line: ${JSON.stringify(inspected.matched.slice(0, 2))}`);
     assert.equal(inspected.computed.color, "rgb(255, 255, 255)");
+  });
+
+  // ----------------------------------------------------------- webkit alone
+  const webkitRun = await runAudit(config, {
+    url: broken,
+    engine: "webkit",
+    mode: "fast",
+    viewports: [vp(768)],
+  });
+  check("audits a page inside WebKit", () => {
+    assert.equal(webkitRun.engine, "webkit");
+    assert.ok(webkitRun.findings.length > 0, "no findings in webkit");
+    const rules = new Set(webkitRun.findings.map((f) => f.rule));
+    assert.ok(rules.has("text-same-as-background"), `rules: ${Array.from(rules).join(", ")}`);
+  });
+
+  const webkitAuto = await runAudit(config, { url: broken, engine: "webkit", mode: "fast" });
+  check("breakpoint discovery falls back to the CSSOM without CDP", () => {
+    assert.equal(webkitAuto.breakpoints.source, "css", `source = ${webkitAuto.breakpoints.source}`);
+    assert.ok(webkitAuto.breakpoints.widths.includes(768), `widths: ${webkitAuto.breakpoints.widths.join(",")}`);
+  });
+
+  const webkitInspect = await inspectElement(config, {
+    url: broken,
+    selector: ".invisible-text",
+    engine: "webkit",
+  });
+  check("inspect degrades honestly on WebKit (no CDP, no line numbers)", () => {
+    assert.equal(webkitInspect.found, true, webkitInspect.note);
+    assert.ok(webkitInspect.matched.length > 0, "no rules from CSSOM");
+    assert.ok(
+      webkitInspect.matched.every((m) => m.source === null),
+      "CSSOM fallback must not invent source locations",
+    );
+    assert.match(webkitInspect.note, /CSSOM/);
+  });
+
+  // ------------------------------------------------------- cross-engine diff
+  const comparison = await compareEngines(config, {
+    url: path.join(root, "fixtures", "cross-engine.html"),
+    engines: ["chromium", "webkit"],
+    viewports: [vp(1024)],
+    mode: "fast",
+  });
+
+  console.log(
+    `  compare: ${comparison.summary.elementsCompared} elements -> ` +
+      `${comparison.summary.roots} roots, ${comparison.summary.propagated} propagated, ` +
+      `${comparison.summary.shifted} shifted`,
+  );
+
+  check("cross-engine comparison reports layout divergence", () => {
+    assert.ok(comparison.summary.elementsCompared >= 5, `compared ${comparison.summary.elementsCompared}`);
+    assert.ok(comparison.summary.roots > 0, "no root divergence");
+    assert.equal(comparison.baseline.engine, "chromium");
+    assert.equal(comparison.target.engine, "webkit");
+  });
+
+  check("native controls are reported as roots, not as propagated", () => {
+    const roots = comparison.layoutDivergences.filter((d) => d.kind === "root");
+    const control = roots.find((d) => ["button", "input", "select", "summary"].includes(d.tag));
+    assert.ok(control, `root tags: ${roots.map((r) => r.tag).join(", ")}`);
+  });
+
+  check("containers of a diverging child are classified as propagated", () => {
+    assert.ok(comparison.summary.propagated > 0, "nothing was classified as propagated");
+  });
+
+  check("position-only shifts are summarised instead of flooding the list", () => {
+    const shifted = comparison.layoutDivergences.filter((d) => d.kind === "shifted");
+    assert.ok(shifted.length <= 8, `${shifted.length} shifted entries listed`);
+    assert.ok(comparison.summary.shifted >= 1, `summary.shifted = ${comparison.summary.shifted}`);
+  });
+
+  check("divergence entries carry enough to act on", () => {
+    for (const d of comparison.layoutDivergences) {
+      assert.ok(d.selector.length > 0, "missing selector");
+      assert.ok(typeof d.delta.dw === "number", "missing delta");
+      if (d.kind === "root") assert.ok(Number.isFinite(d.score));
+    }
   });
 
   // --------------------------------------------------------- production guard

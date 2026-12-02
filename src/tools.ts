@@ -4,6 +4,7 @@ import type { AuditResult, Config, Finding } from "./types.js";
 import { ATTR_EXPECT, ATTR_IGNORE } from "./types.js";
 import { rulesCatalog, runAudit } from "./audit.js";
 import { inspectElement } from "./inspect.js";
+import { compareEngines } from "./compare.js";
 import { captureCrops } from "./report.js";
 import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
@@ -45,6 +46,7 @@ function toIndex(result: AuditResult): unknown {
     sessionId: result.sessionId,
     url: result.url,
     mode: result.mode,
+    engine: result.engine,
     determinism: result.determinism,
     browser: result.browser,
     passes: result.passes,
@@ -122,6 +124,10 @@ export function registerTools(server: McpServer, state: ServerState): void {
           .string()
           .describe("Absolute URL, path relative to baseUrl, or local HTML file path (read from the filesystem if it exists)."),
         mode: z.enum(["fast", "deep"]).optional().describe("fast (default) = 1 pass, geometry only. deep = repeat passes and include info-level rules."),
+        engine: z
+          .enum(["chromium", "webkit", "firefox"])
+          .optional()
+          .describe("Rendering engine. Default from config (chromium). Use webkit to audit what Safari users see."),
         rules: z
           .array(z.string())
           .optional()
@@ -153,6 +159,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
         const result = await runAudit(state.cfg, {
           url: args.url,
           mode: args.mode,
+          engine: args.engine,
           rules: args.rules ?? null,
           maxFindings: args.maxFindings,
           conditions: args.conditions,
@@ -404,6 +411,13 @@ export function registerTools(server: McpServer, state: ServerState): void {
       inputSchema: {
         url: z.string().describe("Absolute URL, path relative to baseUrl, or local HTML file path."),
         selector: z.string().describe("CSS selector. Reuse the selector reported by a finding."),
+        engine: z
+          .enum(["chromium", "webkit", "firefox"])
+          .optional()
+          .describe(
+            "Engine to inspect in. Chromium returns file:line for every rule via CDP; " +
+              "webkit/firefox return selectors and declarations from the CSSOM, without line numbers.",
+          ),
         properties: z
           .array(z.string())
           .optional()
@@ -421,6 +435,63 @@ export function registerTools(server: McpServer, state: ServerState): void {
           selector: args.selector,
           properties: args.properties,
           viewport: args.viewport,
+          engine: args.engine,
+        });
+        return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------- compare
+  server.registerTool(
+    "visual_compare",
+    {
+      title: "Compare rendering between two engines",
+      description:
+        "Renders the same page in two engines (default chromium vs webkit) and reports where they differ. " +
+        "Two kinds of evidence: layout divergence per element (size, line count, position) and findings that " +
+        "exist in only one engine. Divergences are classified so you are not buried in consequences: " +
+        '"root" = the element whose size or wrapping changed with no changed descendant (the likely cause), ' +
+        '"propagated" = changed because a descendant changed, "shifted" = position only, mostly the vertical ' +
+        'cascade (summarised, not listed), "missing" = present in one engine only. ' +
+        "This is the most expensive tool: it runs a full audit twice.",
+      inputSchema: {
+        url: z.string().describe("Absolute URL, path relative to baseUrl, or local HTML file path."),
+        baseline: z
+          .enum(["chromium", "webkit", "firefox"])
+          .optional()
+          .describe("Engine you develop against. Default chromium."),
+        target: z
+          .enum(["chromium", "webkit", "firefox"])
+          .optional()
+          .describe("Engine you want to catch differences in. Default webkit."),
+        mode: z.enum(["fast", "deep"]).optional().describe("Applied to both runs. Default fast."),
+        conditions: z
+          .array(z.enum(["default", "pseudo-i18n", "text-zoom"]))
+          .optional()
+          .describe("Applied to both runs. Keep it to default unless you need more."),
+        rules: z.array(z.string()).optional().describe("Restrict the rule set. Omit for everything."),
+        thresholdPx: z
+          .number()
+          .min(0.5)
+          .max(50)
+          .optional()
+          .describe("Minimum size/position delta to report. Default 2px. Lower catches subpixel drift, and more noise."),
+        maxDivergences: z.number().int().min(1).max(200).optional().describe("Cap on layout divergences. Default 40."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await compareEngines(state.cfg, {
+          url: args.url,
+          engines: [args.baseline ?? "chromium", args.target ?? "webkit"],
+          mode: args.mode,
+          conditions: args.conditions,
+          rules: args.rules,
+          thresholdPx: args.thresholdPx,
+          maxDivergences: args.maxDivergences,
         });
         return { content: [json(result)] };
       } catch (err) {

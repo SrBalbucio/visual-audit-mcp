@@ -42,6 +42,17 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
 - **Não emule `forced-colors` para detectar sombra**: o Chrome zera `box-shadow` no computed style
   sob esse modo, então a evidência desaparece. As regras de alto contraste são dedutivas, em modo
   normal. Isso está registrado aqui porque é fácil "consertar" para o lado errado.
+- **O diff cross-engine depende do coletor**: a captura de layout vive dentro de `collectInPage`
+  justamente para garantir que os seletores venham do mesmo algoritmo dos findings. Se você mover
+  isso para um probe separado, os selectors divergem e o diff quebra em silêncio.
+- **Classificação de divergência**: `root` = mudou e nenhum descendente mudou; `propagated` = um
+  descendente também mudou. É heurística, não causalidade — por isso `causedBy` e os dois grupos
+  vão para o modelo. Não "simplifique" removendo `propagated`: sem ele, um pai com `height` fixo
+  viraria root errado.
+- **WebKit e Firefox não têm CDP**: `visual_inspect` cai para CSSOM (sem linha) e a descoberta de
+  breakpoints também. Não adicione chamada de CDP fora de `engine === "chromium"` sem fallback.
+- O coletor deve rodar **idêntico** em todos os engines. Nada de ramo condicional por engine dentro
+  das regras: o objetivo é medir a diferença do engine, não criá-la.
 - Texto que estoura a própria caixa **não** aparece nas regras baseadas em box: os retângulos dos
   irmãos não se cruzam. É por isso que `text-spills-outside-box` usa `Range.getBoundingClientRect()`.
 

@@ -1,6 +1,11 @@
 import fs from "node:fs";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import type { Config, Viewport } from "../types.js";
+import { chromium, firefox, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { Config, EngineId, Viewport } from "../types.js";
+
+const LAUNCHERS = { chromium, webkit, firefox } as const;
+
+/** Chromium flags that make rendering comparable; meaningless for other engines. */
+const CHROMIUM_ARGS = ["--disable-dev-shm-usage", "--force-color-profile=srgb", "--disable-lcd-text"];
 
 const CHROME_CANDIDATES = [
   process.env.VISUAL_AUDIT_CHROME,
@@ -15,9 +20,9 @@ const CHROME_CANDIDATES = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].filter((p): p is string => Boolean(p));
 
-let shared: { browser: Browser; channel: string } | null = null;
+const shared = new Map<EngineId, { browser: Browser; channel: string }>();
 
-function detectExecutable(): string | null {
+export function detectChromeExecutable(): string | null {
   for (const candidate of CHROME_CANDIDATES) {
     try {
       if (fs.existsSync(candidate)) return candidate;
@@ -28,79 +33,121 @@ function detectExecutable(): string | null {
   return null;
 }
 
-async function launchBrowser(cfg: Config): Promise<{ browser: Browser; channel: string }> {
-  if (shared) return shared;
+/** Is the engine's browser actually installed on this machine? */
+export function diagnoseEngine(engine: EngineId): { installed: boolean; executable: string | null } {
+  let bundled: string | null = null;
+  try {
+    const candidate = LAUNCHERS[engine].executablePath();
+    if (fs.existsSync(candidate)) bundled = candidate;
+  } catch {
+    /* ignore */
+  }
+
+  if (bundled) return { installed: true, executable: bundled };
+
+  // Chromium can also come from a locally installed Chrome, which is what the
+  // launcher actually prefers on most machines.
+  if (engine === "chromium") {
+    const local = detectChromeExecutable();
+    if (local) return { installed: true, executable: local };
+  }
+
+  return { installed: false, executable: null };
+}
+
+function installHint(engine: EngineId): string {
+  return engine === "chromium"
+    ? "Set VISUAL_AUDIT_CHROME to a Chrome/Chromium binary, or run `npx playwright-core install chromium`."
+    : `Run \`npx playwright-core install ${engine}\` (or install the full \`playwright\` package), or point VISUAL_AUDIT_<ENGINE>_PATH at a binary.`;
+}
+
+async function launchBrowser(
+  cfg: Config,
+  engine: EngineId,
+): Promise<{ browser: Browser; channel: string }> {
+  const cached = shared.get(engine);
+  if (cached) return cached;
+
   const headless = process.env.VISUAL_AUDIT_HEADLESS !== "0";
+  const launcher = LAUNCHERS[engine];
   const attempts: Array<{ label: string; opts: Record<string, unknown> }> = [];
 
-  if (cfg.browser.executablePath) {
-    attempts.push({
-      label: `executable:${cfg.browser.executablePath}`,
-      opts: { executablePath: cfg.browser.executablePath },
-    });
-  } else {
-    const local = detectExecutable();
+  if (engine === "chromium") {
+    const configured = cfg.browser.executablePath ?? process.env.VISUAL_AUDIT_CHROME;
+    const local = configured ?? detectChromeExecutable();
     if (local) attempts.push({ label: `executable:${local}`, opts: { executablePath: local } });
     attempts.push({ label: "channel:chrome", opts: { channel: "chrome" } });
     attempts.push({ label: "channel:msedge", opts: { channel: "msedge" } });
     attempts.push({ label: "bundled:chromium", opts: {} });
+  } else {
+    const configured = process.env[`VISUAL_AUDIT_${engine.toUpperCase()}_PATH`];
+    if (configured) attempts.push({ label: `executable:${configured}`, opts: { executablePath: configured } });
+    attempts.push({ label: `bundled:${engine}`, opts: {} });
   }
 
   const errors: string[] = [];
   for (const attempt of attempts) {
     try {
-      const browser = await chromium.launch({
+      const browser = await launcher.launch({
         headless,
         ...attempt.opts,
-        args: ["--disable-dev-shm-usage", "--force-color-profile=srgb", "--disable-lcd-text"],
+        ...(engine === "chromium" ? { args: CHROMIUM_ARGS } : {}),
       } as any);
-      shared = { browser, channel: attempt.label };
-      return shared;
+      const entry = { browser, channel: attempt.label };
+      shared.set(engine, entry);
+      return entry;
     } catch (err) {
       errors.push(`${attempt.label}: ${(err as Error).message.split("\n")[0]}`);
     }
   }
 
   throw new Error(
-    "Could not launch a Chromium browser.\n" +
-      errors.map((e) => `  - ${e}`).join("\n") +
-      "\nSet VISUAL_AUDIT_CHROME to a Chrome/Chromium binary, or run `npx playwright install chromium`.",
+    `Could not launch ${engine}.\n` + errors.map((e) => `  - ${e}`).join("\n") + "\n" + installHint(engine),
   );
 }
 
 export interface OpenedPage {
   page: Page;
   context: BrowserContext;
+  engine: EngineId;
   browserKind: "launch" | "attach";
   channel: string | null;
   close(): Promise<void>;
 }
 
-export async function openPage(cfg: Config, viewport: Viewport): Promise<OpenedPage> {
+export async function openPage(
+  cfg: Config,
+  viewport: Viewport,
+  engine: EngineId = cfg.browser.engine,
+): Promise<OpenedPage> {
   if (cfg.browser.mode === "attach") {
+    if (engine !== "chromium") {
+      throw new Error(
+        `Attach mode uses CDP, which only Chromium supports. Cannot attach to ${engine}; run it in launch mode instead.`,
+      );
+    }
     if (!cfg.browser.cdpEndpoint) {
       throw new Error("browser.mode=attach requires browser.cdpEndpoint (e.g. http://127.0.0.1:9222).");
     }
     const browser = await chromium.connectOverCDP(cfg.browser.cdpEndpoint);
     const context = browser.contexts()[0] ?? (await browser.newContext());
     const page = await context.newPage();
-    await page
-      .setViewportSize({ width: viewport.width, height: viewport.height })
-      .catch(() => {});
+    await page.setViewportSize({ width: viewport.width, height: viewport.height }).catch(() => {});
     return {
       page,
       context,
+      engine,
       browserKind: "attach",
       channel: null,
       close: async () => {
         await page.close().catch(() => {});
-        // Never close the user's browser: only disconnect our CDP session.
+        // Disconnect our CDP session; never close the user's browser.
         await browser.close().catch(() => {});
       },
     };
   }
 
-  const { browser, channel } = await launchBrowser(cfg);
+  const { browser, channel } = await launchBrowser(cfg, engine);
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: viewport.dpr,
@@ -112,6 +159,7 @@ export async function openPage(cfg: Config, viewport: Viewport): Promise<OpenedP
   return {
     page,
     context,
+    engine,
     browserKind: "launch",
     channel,
     close: async () => {
@@ -121,15 +169,26 @@ export async function openPage(cfg: Config, viewport: Viewport): Promise<OpenedP
 }
 
 export async function disposeBrowser(): Promise<void> {
-  if (!shared) return;
-  await shared.browser.close().catch(() => {});
-  shared = null;
+  for (const [, entry] of shared) {
+    await entry.browser.close().catch(() => {});
+  }
+  shared.clear();
 }
 
-export function diagnoseBrowser(): { executable: string | null; running: boolean; channel: string | null } {
+export function diagnoseBrowser(): {
+  executable: string | null;
+  running: boolean;
+  channel: string | null;
+  engines: Record<EngineId, { installed: boolean; executable: string | null }>;
+} {
   return {
-    executable: detectExecutable(),
-    running: shared !== null,
-    channel: shared?.channel ?? null,
+    executable: detectChromeExecutable(),
+    running: shared.size > 0,
+    channel: shared.get("chromium")?.channel ?? null,
+    engines: {
+      chromium: diagnoseEngine("chromium"),
+      webkit: diagnoseEngine("webkit"),
+      firefox: diagnoseEngine("firefox"),
+    },
   };
 }
