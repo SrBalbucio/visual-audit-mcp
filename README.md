@@ -135,12 +135,32 @@ O workflow, em `v*`:
    aquela versão já existe — então reexecutar é seguro;
 4. pula o registry cujo token não estiver configurado, para fork e PR não falharem.
 
-Secrets necessários no repositório:
+### Autenticação do npmjs
+
+O npmjs exige 2FA para publicar, então existem dois modos:
+
+**Trusted Publishing (preferido, e o único sem token).** Nas configurações do pacote no npmjs →
+*Trusted Publishing* → GitHub Actions:
+
+| Campo | Valor |
+|---|---|
+| Organization or user | `SrBalbucio` |
+| Repository | `visual-audit-mcp` |
+| Workflow filename | `publish.yml` |
+| Environment | (vazio) |
+
+O workflow já pede `id-token: write` e roda em Node 24 (npm ≥ 11.5). Sem `NPM_TOKEN`, ele publica
+via OIDC.
+
+**Token granular (necessário no primeiro publish).** Trusted Publishing só pode ser configurado
+para um pacote que já existe, então o bootstrap precisa de um token: *Access Tokens → Generate New
+Token → Granular*, com **read/write em todos os pacotes**, **Bypass 2FA marcado** e expiração curta.
+Depois de ativar o Trusted Publishing, apague o secret e o npm passa a usar OIDC.
 
 | Secret | Para quê |
 |---|---|
-| `NPM_TOKEN` | token de automação do npmjs |
-| `HYPER_NPM_TOKEN` | token do registry interno |
+| `NPM_TOKEN` | só até o Trusted Publishing estar ativo |
+| `HYPER_NPM_TOKEN` | token do registry interno (sempre necessário) |
 
 Ensaio sem publicar: **Actions → publish → Run workflow** com `dry_run` marcado. Roda tudo até o
 último passo de teste e para antes do publish.

@@ -14,6 +14,9 @@ on:
 
 permissions:
   contents: read
+  # Trusted Publishing: lets npm exchange this workflow's OIDC identity for a
+  # short-lived publish credential, so no long-lived token has to exist.
+  id-token: write
 
 jobs:
   publish:
@@ -25,7 +28,8 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          # npm >= 11.5 is required for Trusted Publishing; node 22 ships npm 10.
+          node-version: 24
           cache: npm
 
       - name: Tag must match package.json and be the current main
@@ -50,16 +54,28 @@ jobs:
       - run: npx playwright-core install --with-deps chromium webkit
       - run: npm test
 
-      # Both tokens live in one .npmrc so each --registry picks its own.
-      # Empty tokens are written as empty and the step skips instead of failing,
-      # so a fork without secrets still runs the workflow to the end.
+      # Two ways to authenticate the public registry:
+      #
+      # 1. Trusted Publishing (preferred): configured once in the npmjs package
+      #    settings for this repo and this workflow file. This step then writes
+      #    nothing for npmjs, and npm uses the OIDC identity instead.
+      # 2. NPM_TOKEN: a granular token with "bypass 2FA". Required for the very
+      #    first publish, because Trusted Publishing can only be configured for
+      #    a package that already exists.
+      #
+      # The internal registry always needs its token.
       - name: Configure registry auth
         run: |
           set -e
-          {
-            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"
-            echo "//npm.dev.hyperpowered.net/:_authToken=${HYPER_NPM_TOKEN}"
-          } >> "$HOME/.npmrc"
+          if [ -n "$NPM_TOKEN" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" >> "$HOME/.npmrc"
+            echo "::notice::public registry: using NPM_TOKEN"
+          else
+            echo "::notice::public registry: no NPM_TOKEN, relying on Trusted Publishing"
+          fi
+          if [ -n "$HYPER_NPM_TOKEN" ]; then
+            echo "//npm.dev.hyperpowered.net/:_authToken=${HYPER_NPM_TOKEN}" >> "$HOME/.npmrc"
+          fi
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           HYPER_NPM_TOKEN: ${{ secrets.HYPER_NPM_TOKEN }}
@@ -70,10 +86,6 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -e
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN absent, skipping the public registry"
-            exit 0
-          fi
           version="$(node -p "require('./package.json').version")"
           if npm view "visual-audit-mcp@${version}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
             echo "::notice::visual-audit-mcp@${version} is already on the public registry"
