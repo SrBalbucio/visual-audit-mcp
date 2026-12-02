@@ -80,6 +80,17 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           HYPER_NPM_TOKEN: ${{ secrets.HYPER_NPM_TOKEN }}
 
+      - name: Diagnostics
+        run: |
+          echo "node: $(node -v)"
+          echo "npm: $(npm -v)"
+          echo "registry: $(npm config get registry)"
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            echo "oidc: available (id-token: write is in effect)"
+          else
+            echo "::error::oidc: MISSING - the job did not receive an id-token"
+          fi
+
       - name: Publish to the public registry
         if: ${{ inputs.dry_run != true }}
         env:
