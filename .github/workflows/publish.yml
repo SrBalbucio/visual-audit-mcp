@@ -91,6 +91,35 @@ jobs:
             echo "::error::oidc: MISSING - the job did not receive an id-token"
           fi
 
+      - name: Probe the OIDC exchange (diagnostic, never fails the job)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          aud="npm:registry.npmjs.org"
+          echo "id-token URL present: $([ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && echo yes || echo no)"
+          echo "id-token TOKEN present: $([ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] && echo yes || echo no)"
+          echo "repository.url in package.json: $(node -p "require('./package.json').repository?.url")"
+
+          resp="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${aud}")" || { echo "::error::id token request failed"; exit 0; }
+          id_token="$(printf '%s' "$resp" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).value||"")}catch(e){}})')"
+          if [ -z "$id_token" ]; then
+            echo "::error::no id token in the response"; echo "$resp" | head -c 300; exit 0
+          fi
+
+          code="$(curl -sS -o /tmp/exchange.json -w '%{http_code}' \
+            -X POST https://registry.npmjs.org/-/npm/v1/oidc/token/exchange \
+            -H 'content-type: application/json' \
+            --data "{\"id_token\":\"${id_token}\"}")" || true
+
+          echo "exchange status: $code"
+          echo "exchange body: $(head -c 400 /tmp/exchange.json 2>/dev/null)"
+          case "$code" in
+            200|201) echo "::notice::the trusted publisher accepted this workflow identity" ;;
+            404|401|403) echo "::error::the registry rejected this workflow; the trusted publisher configuration does not match" ;;
+            *) echo "::warning::unexpected status $code" ;;
+          esac
+
       - name: Publish to the public registry
         if: ${{ inputs.dry_run != true }}
         env:
