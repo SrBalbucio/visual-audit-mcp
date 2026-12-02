@@ -1,0 +1,193 @@
+/**
+ * Core data model.
+ *
+ * The central invariant of this server: a finding is an OBSERVATION, never a
+ * verdict. Nothing in this file is allowed to say "this is a bug" — only
+ * "this looked like X under these conditions".
+ */
+
+export type Severity = "critical" | "major" | "minor" | "info";
+
+export type Mode = "fast" | "deep";
+
+export interface Viewport {
+  width: number;
+  height: number;
+  dpr: number;
+  /** Human label, e.g. "bp-1@1023" */
+  label: string;
+}
+
+export interface SourceLocation {
+  file: string;
+  line: number;
+  column?: number;
+}
+
+export interface ElementRef {
+  selector: string;
+  tag: string;
+  id: string | null;
+  classes: string[];
+  testId: string | null;
+  /** Nearest React component name, when a dev build exposes the fiber. */
+  component: string | null;
+  /** Nearest React source location, when a dev build exposes _debugSource. */
+  source: SourceLocation | null;
+  /** Short text preview of the element, if it owns text. */
+  text: string | null;
+}
+
+export interface Bbox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type SuppressionMode = "ignore" | "expected";
+
+export interface SuppressionHit {
+  /** Rule id this entry applies to, or "*" for any rule. */
+  rule: string;
+  /** Free-text reason recorded for review. */
+  why: string | null;
+  /** ISO date after which the suppression no longer applies. */
+  until: string | null;
+  mode: SuppressionMode;
+  origin: "attr" | "sidecar";
+  /** Where it was found: the attribute value, or the sidecar entry id. */
+  ref: string;
+}
+
+/** What a probe emits. No id, no cross-viewport merging yet. */
+export interface RawFinding {
+  rule: string;
+  severity: Severity;
+  /** 0..1 — how sure the DETECTOR is that the condition is real, not whether it is a bug. */
+  confidence: number;
+  element: ElementRef;
+  bbox: Bbox;
+  evidence: Record<string, unknown>;
+  /** The question the model should answer. This is the product. */
+  question: string;
+  suppression: SuppressionHit | null;
+}
+
+/** A finding after triage: identified, merged across viewports, clustered. */
+export interface Finding {
+  id: string;
+  fingerprint: string;
+  rule: string;
+  severity: Severity;
+  confidence: number;
+  /** "2/2" — how many passes reproduced it. */
+  reproduced: string;
+  /** false when passes disagreed (flaky layout / animation / async). */
+  stable: boolean;
+  element: ElementRef;
+  /** bbox at the first viewport where it was seen. */
+  bbox: Bbox;
+  /** Viewport the bbox was measured in — needed to reproduce the crop. */
+  atViewport: { width: number; height: number };
+  evidence: Record<string, unknown>;
+  question: string;
+  /** Every viewport where this exact condition was observed. */
+  viewportLabels: string[];
+  /** Widths in px, deduped and sorted. */
+  viewportWidths: number[];
+  suppression: SuppressionHit | null;
+  /** True when a suppression exists but its geometry changed enough to re-review. */
+  suppressionStale: boolean;
+  cluster: {
+    key: string;
+    instances: number;
+    rootCause: string | null;
+  };
+  /** Only populated by visual_describe. */
+  screenshot?: string;
+  screenshotNote?: string;
+}
+
+export interface TriageStats {
+  collected: number;
+  afterDedupe: number;
+  afterSuppression: number;
+  emitted: number;
+  truncated: number;
+  truncatedByRule: Record<string, number>;
+  unstable: number;
+  suppressed: number;
+  /** Findings whose suppression expired, so they came back. */
+  suppressionExpired: number;
+}
+
+export interface AuditResult {
+  sessionId: string;
+  url: string;
+  mode: Mode;
+  determinism: "strict" | "best-effort";
+  browser: { kind: "launch" | "attach"; channel: string | null };
+  viewports: Viewport[];
+  breakpoints: { widths: number[]; source: "css" | "fallback" };
+  passes: number;
+  durationMs: number;
+  findings: Finding[];
+  stats: TriageStats;
+  /** Non-finding diagnostics: console errors, layout shifts, page problems. */
+  signals: Signal[];
+}
+
+export interface Signal {
+  kind: "console-error" | "layout-shift" | "flash" | "page-error" | "note";
+  message: string;
+  element?: ElementRef | null;
+  atMs?: number;
+  value?: number;
+}
+
+export interface Config {
+  baseUrl: string | null;
+  viewports: "auto" | Viewport[];
+  maxViewports: number;
+  passes: number;
+  mode: Mode;
+  determinism: "strict" | "best-effort";
+  budget: { maxFindings: number; maxImages: number };
+  auth: { storageState: string | null };
+  browser: {
+    mode: "launch" | "attach";
+    cdpEndpoint: string | null;
+    /** Path to a Chrome/Chromium binary; null means auto-detect. */
+    executablePath: string | null;
+  };
+  suppress: {
+    /** Committed file for entries that cannot live in the DOM. */
+    sidecar: string;
+    /** Local, gitignored cache. */
+    cache: string;
+  };
+  timeoutMs: number;
+}
+
+export const DEFAULT_CONFIG: Config = {
+  baseUrl: null,
+  viewports: "auto",
+  maxViewports: 10,
+  passes: 2,
+  mode: "fast",
+  determinism: "strict",
+  budget: { maxFindings: 40, maxImages: 10 },
+  auth: { storageState: null },
+  browser: { mode: "launch", cdpEndpoint: null, executablePath: null },
+  suppress: {
+    sidecar: ".visual-audit/suppressions.json",
+    cache: ".visual-audit/cache.json",
+  },
+  timeoutMs: 30_000,
+};
+
+/** Attributes that drive the server. Both are stripped in production builds. */
+export const ATTR_IGNORE = "data-visual-ok";
+export const ATTR_EXPECT = "data-visual-expect";
+export const ATTRS = [ATTR_IGNORE, ATTR_EXPECT] as const;

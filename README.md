@@ -1,0 +1,197 @@
+# visual-audit-mcp
+
+MCP server que **enumera condições visuais suspeitas** em páginas HTML/CSS/JS/TS/React e entrega
+tudo ao modelo. Ele nunca decide o que é bug.
+
+> **Invariante do projeto:** o servidor faz *redução mecânica* (deduplicar, agrupar, ordenar,
+> descartar o que não reproduz). O modelo faz *julgamento semântico* (isso é intencional?).
+> Nenhum dos dois invade o terreno do outro.
+
+## Por que existe
+
+Bugs visuais que aparecem só depois de algumas sessões têm sempre a mesma causa: ninguém olhou.
+Texto que sumiu porque ficou igual ao fundo, container que corta o próprio conteúdo, controle que
+outro elemento cobre, layout que só quebra em `767px`. Um humano encontra isso abrindo o DevTools
+em cinco larguras diferentes; o modelo nunca faria isso sozinho.
+
+Este servidor faz esse trabalho e devolve tudo — inclusive coisas que provavelmente estão certas —
+com evidência numérica e uma pergunta. A pergunta é o produto: é o que força a revisão imediata.
+
+## O que ele não é
+
+- Não é um browser MCP. Não expõe `navigate`, `click` ou `screenshot` genérico.
+- Não é um runner de teste visual com baseline (Percy/Chromatic/BackstopJS). Não precisa de "aprovado".
+- Não é um linter de acessibilidade. `axe-core` já existe e é melhor nisso.
+
+## Como funciona
+
+```
+URL ──▶ breakpoints derivados do próprio CSS (bp-1 / bp / bp+1)
+     ──▶ matriz de viewports (limitada)
+     ──▶ determinismo (fontes, animações, imagens, redux de scroll)
+     ──▶ probes in-page (geometria, cor, runtime)
+     ──▶ 2 passes quando deep → só o reprodutível sobrevive
+     ──▶ triage: dedupe → supressão → merge por viewport → cluster → ranking → budget
+     ──▶ índice de findings (sem imagens)
+     ──▶ visual_describe: crops só do que o modelo escolher
+```
+
+Dois estágios é o que mantém a conta de tokens pagável. `visual_audit` nunca devolve imagem.
+
+## Instalação
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+Requer Chrome/Chromium local (é detectado automaticamente) ou `npx playwright install chromium`.
+
+Registre no cliente MCP:
+
+```json
+{
+  "mcpServers": {
+    "visual-audit": {
+      "command": "node",
+      "args": ["D:/Projetos/visual-audit-mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+O servidor lê `visual-audit.config.json` procurando do CWD para cima. Copie o exemplo:
+
+```bash
+cp visual-audit.config.example.json visual-audit.config.json
+```
+
+## Tools
+
+| Tool | Para quê |
+|---|---|
+| `visual_audit` | Renderiza a URL na matriz de viewports e devolve o índice ranqueado de findings. Sem imagens. |
+| `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento. É onde se gasta token. |
+| `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
+| `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
+| `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
+| `visual_doctor` | Verifica browser, config, URL, sidecar e — com `artifactsDir` — se sobrou atributo no build. |
+
+## Regras
+
+| Regra | Severidade típica | Detecta |
+|---|---|---|
+| `text-same-as-background` | critical | Contraste ≤ 1.05 (texto literalmente sumido) |
+| `low-contrast` | major / minor | Abaixo do WCAG para o tamanho/bold |
+| `invisible-text` | critical | `color` com alfa ~0, `opacity` ~0, `font-size` ~0 |
+| `zero-size-with-content` | critical | Conteúdo em caixa de 0×N ou N×0 |
+| `overflow-clipped` | major | `overflow:hidden` cortando conteúdo maior |
+| `overlap-static-siblings` | major | Irmãos em fluxo normal (`position:static`) sobrepostos |
+| `interactive-occluded` | critical | `elementFromPoint` acerta outro elemento sobre um controle |
+| `element-offscreen` | major | Elemento inteiramente fora da viewport, fora de scroller |
+| `document-horizontal-overflow` | major | Rolagem horizontal, com os culpados |
+| `text-truncated` | info | Ellipsis / line-clamp escondendo texto |
+| `tiny-hit-target` | info | Alvo de toque < 24×24 (WCAG 2.5.8) |
+| `visually-hidden-pattern` | info | Padrão `.sr-only` detectado (para não confundir com bug) |
+
+Modo `fast` (default): 1 passe, só regras acima de `info`, até 6 viewports.
+Modo `deep`: `passes` completos, regras `info`, até `maxViewports`.
+
+## Supressões — e o problema de produção
+
+Três camadas, em ordem de prioridade:
+
+1. **`data-visual-ok` no DOM** — ignora o finding. Fonte da verdade.
+2. **`data-visual-expect` no DOM** — não ignora: rebaixa para `info`. O ponto continua no radar.
+3. **`.visual-audit/suppressions.json`** (commitado) — só para markup que você não controla.
+
+```html
+<div data-visual-ok="overlap-static-siblings; why=empilhamento por design; until=2027-01-01">
+```
+
+O scanner sobe até 8 ancestrais, então colocar no wrapper do componente cobre todas as instâncias.
+
+### Nada disso pode chegar em produção
+
+Duas barreiras independentes, porque "lembrar de remover" não é mecanismo:
+
+**1. O plugin Babel remove.**
+
+```js
+// vite.config.js
+import react from "@vitejs/plugin-react";
+import { visualAuditGuard } from "visual-audit-mcp/plugins/vite";
+
+export default defineConfig({
+  plugins: [
+    react({
+      babel: {
+        plugins: [
+          ["visual-audit-mcp/plugins/babel", { production: process.env.NODE_ENV === "production" }],
+        ],
+      },
+    }),
+    visualAuditGuard(), // falha o build se algum atributo sobreviver
+  ],
+});
+```
+
+- Em desenvolvimento, `visualOk="..."` vira `data-visual-ok="..."` (JSX fica legível).
+- Em produção, o prop e qualquer `data-visual-*` digitado à mão são **removidos da AST**.
+
+**2. O guard falha o build.**
+
+`visualAuditGuard()` roda em `generateBundle` e dá `this.error()` se qualquer chunk contiver os
+atributos. Cobre build mal configurado, HTML copiado, snippet de terceiros.
+
+Verificação manual antes de subir:
+
+```
+visual_doctor({ artifactsDir: "dist" })
+```
+
+`npm run test:strip` prova as duas barreiras mecanicamente.
+
+## Determinismo
+
+Um bug fantasma é pior que um bug não encontrado, porque ensina o modelo a desconfiar do relatório.
+Antes de medir: `document.fonts.ready`, imagens decodificadas, `networkidle` tolerante a polling,
+animações/transições zeradas, scroll no topo, dois frames de layout. Em modo `deep`, cada viewport
+roda `passes` vezes com recarga entre eles; só o reprodutível vira `stable`.
+
+## Limitações conhecidas
+
+- Só Chromium (multi-engine é fase 2, e habilita diff cross-engine).
+- Uma rota por chamada. Sem crawl, sem interação automática.
+- Contraste sobre gradiente/imagem é **estimado** — o finding fica com `confidence` baixa e um aviso.
+- `_debugSource` do React só existe em build de desenvolvimento.
+- Modo `attach` (CDP) não garante determinismo: o preset é best-effort.
+- Sem scroll virtual, iframes ou shadow DOM fechado.
+
+## Roadmap
+
+- **v2** — `forced-colors`, `reduced-motion`, pseudo-localização (inflar strings em ~40%), zoom 200%.
+- **v3** — WebKit/Firefox + divergência entre engines; crawl interno; baseline opcional.
+
+## Estrutura
+
+```
+src/
+  index.ts              servidor MCP (stdio) + modo CLI --audit
+  audit.ts              orquestração: viewports x passes -> triage
+  triage.ts             redução mecânica (a única coisa que o servidor julga)
+  suppress.ts           atributos, sidecar, cache, lint
+  report.ts             crops sob demanda
+  recheck.ts            loop de verificação pós-correção
+  doctor.ts             ambiente + guarda de produção
+  config.ts             config + env
+  driver/               sessão de browser, determinismo
+  discovery/            breakpoints derivados
+  probes/               coletor in-page + observadores de runtime
+  plugins/vite.ts       guard de build
+plugins/
+  strip-visual-ok.cjs   plugin Babel (dev renomeia, prod remove)
+  test-strip.mjs        prova das duas barreiras
+fixtures/               páginas com bugs plantados
+```

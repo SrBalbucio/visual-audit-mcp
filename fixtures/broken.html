@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: broken</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #111111;
+        font-family: Arial, Helvetica, sans-serif;
+        padding: 24px;
+      }
+      h1 { font-size: 22px; margin: 0 0 20px; }
+      section { margin: 0 0 20px; }
+      p { margin: 0; }
+
+      /* 1. texto exatamente da cor do fundo */
+      .invisible-text { color: #ffffff; }
+
+      /* 2. conteudo com altura zero */
+      .collapsed { height: 0; overflow: hidden; }
+
+      /* 3. conteudo cortado */
+      .clipped { height: 40px; overflow: hidden; border: 1px solid #dddddd; }
+
+      /* 4. sobreposicao entre irmaos estaticos (bug) */
+      .stack-a { background: #eeeeff; padding: 12px; }
+      .stack-b { background: #ffeeee; padding: 12px; margin-top: -28px; }
+
+      /* 4b. sobreposicao intencional, suprimida no wrapper */
+      .ok-stack-a { background: #eeffee; padding: 12px; }
+      .ok-stack-b { background: #ffffdd; padding: 12px; margin-top: -28px; }
+
+      /* 5. botao coberto por outro elemento */
+      .cover-wrap { position: relative; display: inline-block; }
+      .ribbon { position: absolute; inset: 0; background: rgba(255, 0, 0, 0.25); }
+
+      /* 6. elemento fora da tela */
+      .offscreen { position: absolute; left: 100%; top: 0; width: 200px; }
+
+      /* 7. alvo minusculo */
+      .tiny { width: 12px; height: 12px; padding: 0; font-size: 8px; }
+
+      /* 8. contraste baixo aprovado pela marca */
+      .brand-low { color: #9a9a9a; }
+
+      /* 9. so estoura no mobile: largura fixa maior que a viewport */
+      .stretchy { width: 900px; }
+      @media (max-width: 768px) {
+        .stretchy { width: 720px; }
+      }
+      @media (max-width: 480px) {
+        .stretchy { width: 640px; }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Fixture com problemas plantados</h1>
+
+    <section>
+      <p class="invisible-text">Este texto e branco sobre fundo branco e deve sumir.</p>
+    </section>
+
+    <section>
+      <div class="collapsed">Conteudo que deveria aparecer mas a altura e zero.</div>
+    </section>
+
+    <section>
+      <div class="clipped">Linha 1<br />Linha 2<br />Linha 3<br />Linha 4<br />Linha 5</div>
+    </section>
+
+    <section>
+      <div class="stack-a">Cartao A com texto</div>
+      <div class="stack-b">Cartao B que cobre parte do A</div>
+    </section>
+
+    <section>
+      <div class="ok-stack" data-visual-ok="overlap-static-siblings; why=empilhamento de cartoes por design; until=2027-01-01">
+        <div class="ok-stack-a">Cartao empilhado A (intencional)</div>
+        <div class="ok-stack-b">Cartao empilhado B (intencional)</div>
+      </div>
+    </section>
+
+    <section>
+      <div class="cover-wrap">
+        <button type="button">Comprar agora</button>
+        <div class="ribbon" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <div class="offscreen">Conteudo fora da tela</div>
+
+    <section>
+      <button type="button" class="tiny">x</button>
+    </section>
+
+    <section>
+      <p class="brand-low" data-visual-expect="low-contrast; why=cinza da marca aprovado; until=2026-12-31">
+        Texto cinza de marca.
+      </p>
+    </section>
+
+    <section>
+      <div class="stretchy">Bloco largo que estoura no mobile</div>
+    </section>
+
+    <span class="sr-only" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">
+      conteudo apenas para leitor de tela
+    </span>
+  </body>
+</html>

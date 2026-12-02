@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: react fiber mock</title>
+    <style>
+      body { margin: 0; background: #ffffff; color: #111111; font-family: Arial, sans-serif; padding: 24px; }
+      /* planted bug: invisible on purpose, so a finding lands on the fiber element */
+      #target { color: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <main id="root">
+      <p id="target">Um texto que nao aparece.</p>
+    </main>
+
+    <script>
+      // Fake React fiber, shaped like a dev build exposes it:
+      // the host fiber has a string type, the owner above it has a function
+      // type and `_debugSource`. The server must walk up to find both.
+      var el = document.getElementById("target");
+      el["__reactFiber$test"] = {
+        type: "p",
+        _debugSource: null,
+        return: {
+          type: function CheckoutHeading() {},
+          _debugSource: {
+            fileName: "/src/checkout/Heading.tsx",
+            lineNumber: 42,
+            columnNumber: 3,
+          },
+          return: null,
+        },
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,406 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { AuditResult, Config, Finding } from "./types.js";
+import { ATTR_EXPECT, ATTR_IGNORE } from "./types.js";
+import { rulesCatalog, runAudit } from "./audit.js";
+import { captureCrops } from "./report.js";
+import { recheckFindings } from "./recheck.js";
+import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
+import { runDoctor } from "./doctor.js";
+
+export interface ServerState {
+  cfg: Config;
+  configSource: string | null;
+  sessions: Map<string, AuditResult>;
+}
+
+type Content =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+function json(payload: unknown): Content {
+  return { type: "text", text: JSON.stringify(payload, null, 2) };
+}
+
+function fail(error: unknown): { content: Content[]; isError: true } {
+  const message = error instanceof Error ? error.message : String(error);
+  return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+}
+
+function latestSession(state: ServerState, sessionId?: string): AuditResult {
+  if (sessionId) {
+    const found = state.sessions.get(sessionId);
+    if (!found) throw new Error(`Unknown session "${sessionId}". Run visual_audit first.`);
+    return found;
+  }
+  const values = Array.from(state.sessions.values());
+  if (values.length === 0) throw new Error("No audit session in memory. Run visual_audit first.");
+  return values[values.length - 1];
+}
+
+/** Compact index: what the model sees before paying for any image. */
+function toIndex(result: AuditResult): unknown {
+  return {
+    sessionId: result.sessionId,
+    url: result.url,
+    mode: result.mode,
+    determinism: result.determinism,
+    browser: result.browser,
+    passes: result.passes,
+    durationMs: result.durationMs,
+    viewports: result.viewports.map((v) => `${v.width}x${v.height}`),
+    breakpoints: result.breakpoints,
+    stats: result.stats,
+    signals: result.signals,
+    findings: result.findings.map((f) => ({
+      id: f.id,
+      rule: f.rule,
+      severity: f.severity,
+      confidence: f.confidence,
+      reproduced: f.reproduced,
+      stable: f.stable,
+      viewportWidths: f.viewportWidths,
+      selector: f.element.selector,
+      component: f.element.component,
+      source: f.element.source,
+      text: f.element.text,
+      bbox: f.bbox,
+      cluster: f.cluster,
+      suppression: f.suppression,
+      question: f.question,
+    })),
+    next:
+      "These are OBSERVATIONS, not verdicts. Call visual_describe with the ids worth looking at, " +
+      "then decide for each one whether it is a bug, intended, or noise. Suppress what is intended.",
+  };
+}
+
+function toDetail(finding: Finding): unknown {
+  return {
+    id: finding.id,
+    rule: finding.rule,
+    severity: finding.severity,
+    confidence: finding.confidence,
+    reproduced: finding.reproduced,
+    stable: finding.stable,
+    element: finding.element,
+    bbox: finding.bbox,
+    atViewport: finding.atViewport,
+    viewportWidths: finding.viewportWidths,
+    evidence: finding.evidence,
+    cluster: finding.cluster,
+    suppression: finding.suppression,
+    question: finding.question,
+  };
+}
+
+function isoDaysFromNow(days: number): string {
+  const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+export function registerTools(server: McpServer, state: ServerState): void {
+  // ---------------------------------------------------------------- audit
+  server.registerTool(
+    "visual_audit",
+    {
+      title: "Audit a page for suspicious visual conditions",
+      description:
+        "Renders a URL at a matrix of viewports derived from the project's own CSS breakpoints and " +
+        "returns a ranked index of EVERYTHING that looked suspicious: invisible text, clipping, " +
+        "overlaps, occlusion, overflow, off-screen elements, contrast, zero-size content. " +
+        "It does not decide what is a bug — each finding carries a question for you to answer. " +
+        "Returns no images (use visual_describe for those). Reserved health: fast=1 pass and no info-level rules; " +
+        "deep=multiple passes, info-level rules, more viewports.",
+      inputSchema: {
+        url: z
+          .string()
+          .describe("Absolute URL, path relative to baseUrl, or local HTML file path (read from the filesystem if it exists)."),
+        mode: z.enum(["fast", "deep"]).optional().describe("fast (default) = 1 pass, geometry only. deep = repeat passes and include info-level rules."),
+        rules: z
+          .array(z.string())
+          .optional()
+          .describe(`Restrict to specific rules. Available: ${rulesCatalog().join(", ")}.`),
+        maxFindings: z.number().int().min(1).max(500).optional().describe("Budget of findings to return (default from config, 40)."),
+        viewports: z
+          .array(
+            z.object({
+              width: z.number().int().min(240),
+              height: z.number().int().min(240),
+              dpr: z.number().min(1).max(4).optional(),
+              label: z.string().optional(),
+            }),
+          )
+          .optional()
+          .describe("Override the derived viewport matrix. Omit to derive it from CSS breakpoints."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await runAudit(state.cfg, {
+          url: args.url,
+          mode: args.mode,
+          rules: args.rules ?? null,
+          maxFindings: args.maxFindings,
+          viewports: args.viewports
+            ? args.viewports.map((v) => ({ width: v.width, height: v.height, dpr: v.dpr ?? 1, label: v.label ?? `w${v.width}` }))
+            : "auto",
+        });
+        state.sessions.set(result.sessionId, result);
+        // Keep the session map bounded.
+        while (state.sessions.size > 8) {
+          const oldest = state.sessions.keys().next().value as string | undefined;
+          if (!oldest) break;
+          state.sessions.delete(oldest);
+        }
+        return { content: [json(toIndex(result))] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------- describe
+  server.registerTool(
+    "visual_describe",
+    {
+      title: "Get detail and a screenshot crop for specific findings",
+      description:
+        "Expands findings from a visual_audit session: full evidence, the question to answer, and a tight " +
+        "PNG crop around the element at the viewport it was measured in. This is where tokens are spent, " +
+        "so ask for the ids that matter. Omit ids to get the top-ranked ones.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Session id from visual_audit. Defaults to the most recent session."),
+        findingIds: z.array(z.string()).optional().describe("Finding ids to expand. Omit for the top-ranked findings."),
+        maxImages: z.number().int().min(0).max(30).optional().describe("Hard cap on screenshots returned (default from config, 10)."),
+      },
+    },
+    async (args) => {
+      try {
+        const session = latestSession(state, args.sessionId);
+        const budget = args.maxImages ?? state.cfg.budget.maxImages;
+        const selected = args.findingIds && args.findingIds.length
+          ? session.findings.filter((f) => args.findingIds!.includes(f.id))
+          : session.findings;
+
+        if (selected.length === 0) {
+          return {
+            content: [
+              json({
+                sessionId: session.sessionId,
+                note: "None of those ids exist in this session. These do:",
+                available: session.findings.map((f) => f.id),
+              }),
+            ],
+          };
+        }
+
+        const crops = await captureCrops(state.cfg, session.url, selected, budget);
+        const content: Content[] = [
+          json({
+            sessionId: session.sessionId,
+            returned: selected.length,
+            images: crops.filter((c) => c.png).length,
+            findings: selected.map((f) => {
+              const crop = crops.find((c) => c.id === f.id);
+              return { ...(toDetail(f) as Record<string, unknown>), screenshotNote: crop?.note ?? null, clip: crop?.clip ?? null };
+            }),
+          }),
+        ];
+
+        for (const crop of crops) {
+          if (!crop.png) continue;
+          content.push({ type: "image", data: crop.png, mimeType: "image/png" });
+        }
+
+        if (crops.some((c) => !c.png)) {
+          content.push(
+            json({
+              note: "Some findings have no image. That is itself information: the element may be entirely outside the viewport or unmountable.",
+              missing: crops.filter((c) => !c.png).map((c) => ({ id: c.id, reason: c.note })),
+            }),
+          );
+        }
+
+        return { content };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------- recheck
+  server.registerTool(
+    "visual_recheck",
+    {
+      title: "Re-verify specific findings after a fix",
+      description:
+        "Re-audits only the viewports and rules involved in the given findings and reports, per finding: " +
+        "resolved, still present with the same geometry, or still present but moved. Use this instead of " +
+        "a full audit after editing styles, so the rest of the report stays stable.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Session id from visual_audit. Defaults to the most recent."),
+        findingIds: z.array(z.string()).min(1).describe("The findings you tried to fix."),
+      },
+    },
+    async (args) => {
+      try {
+        const session = latestSession(state, args.sessionId);
+        const result = await recheckFindings(state.cfg, session, args.findingIds);
+        return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------- suppress
+  server.registerTool(
+    "visual_suppress",
+    {
+      title: "Mark a finding as expected or ignored",
+      description:
+        "Produces the exact code you can paste to stop this observation from coming back: a " +
+        "`data-visual-ok` attribute (ignored entirely) or `data-visual-expect` (still reported, " +
+        "downgraded to info). Both carry `why=` and `until=` so the suppression is reviewable and " +
+        "expires. Attributes are stripped in production builds by the shipped plugins. " +
+        "Set write=true to also append a sidecar entry for markup you cannot annotate.",
+      inputSchema: {
+        sessionId: z.string().optional().describe("Session id. Defaults to the most recent."),
+        findingId: z.string().describe("Finding id to suppress."),
+        mode: z.enum(["ignore", "expected"]).optional().describe("ignore (default) never reports it again; expected keeps it visible as info."),
+        why: z.string().min(4).describe("Short justification. Required, because future readers must be able to judge it."),
+        until: z.string().optional().describe("Expiry date (YYYY-MM-DD). Defaults to 90 days from now."),
+        write: z.boolean().optional().describe("Also persist a sidecar entry. Default false: only returns the snippet."),
+      },
+    },
+    async (args) => {
+      try {
+        const session = latestSession(state, args.sessionId);
+        const finding = session.findings.find((f) => f.id === args.findingId);
+        if (!finding) {
+          return fail(new Error(`Unknown finding "${args.findingId}". Available: ${session.findings.map((f) => f.id).join(", ")}`));
+        }
+
+        const mode = args.mode ?? "ignore";
+        const until = args.until ?? isoDaysFromNow(90);
+        const attr = mode === "ignore" ? ATTR_IGNORE : ATTR_EXPECT;
+        const value = `${finding.rule}; why=${args.why.replace(/;/g, ",")}; until=${until}`;
+        const tag = finding.element.tag || "div";
+
+        const payload: Record<string, unknown> = {
+          findingId: finding.id,
+          rule: finding.rule,
+          attribute: `${attr}="${value}"`,
+          jsx: `<${tag} ${attr}="${value}">`,
+          suggestion:
+            `Apply this to the element, or to the nearest stable component root. Because the scanner walks ` +
+            `up to 8 ancestors, putting it on the component root covers all ${finding.cluster.instances} ` +
+            `instance(s) in this cluster.`,
+          productionNote:
+            `This attribute never ships: the Babel plugin strips ${ATTR_IGNORE} and ${ATTR_EXPECT} when ` +
+            `production=true, and the Vite/Rollup plugin fails the build if one survives.`,
+          expiry: until,
+        };
+
+        if (args.write) {
+          const sidecar = loadSidecar(state.cfg.suppress.sidecar);
+          const id = `sup_${finding.id.replace(/^f_/, "")}_${finding.rule}`;
+          const existing = sidecar.entries.findIndex((e) => e.id === id);
+          const entry = {
+            id,
+            rule: finding.rule,
+            selector: finding.element.selector,
+            component: finding.element.component,
+            until,
+            why: args.why,
+            mode,
+            created: new Date().toISOString(),
+          };
+          if (existing >= 0) sidecar.entries[existing] = entry;
+          else sidecar.entries.push(entry);
+          saveSidecar(state.cfg.suppress.sidecar, sidecar);
+          payload.sidecarWritten = { file: state.cfg.suppress.sidecar, entry };
+        }
+
+        return { content: [json(payload)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------- suppressions
+  server.registerTool(
+    "visual_suppressions",
+    {
+      title: "Inspect, lint or prune suppressions",
+      description:
+        "The counterweight to suppression: suppressions rot and rot hides regressions. " +
+        "list shows the committed sidecar; lint flags expired entries, missing reasons, global " +
+        "entries, and findings that are suppressed on every run (a root cause being ignored forever); " +
+        "prune removes expired entries.",
+      inputSchema: {
+        action: z.enum(["list", "lint", "prune"]).optional().describe("Default: lint"),
+      },
+    },
+    async (args) => {
+      try {
+        const action = args.action ?? "lint";
+        const sidecar = loadSidecar(state.cfg.suppress.sidecar);
+        const cache = loadCache(state.cfg.suppress.cache);
+
+        if (action === "list") {
+          return {
+            content: [
+              json({
+                file: state.cfg.suppress.sidecar,
+                entries: sidecar.entries,
+                cacheSize: Object.keys(cache.entries).length,
+              }),
+            ],
+          };
+        }
+
+        if (action === "prune") {
+          const report = lintSuppressions(sidecar, cache, new Date());
+          const keep = sidecar.entries.filter((e) => !report.pruneable.includes(e.id));
+          const removed = sidecar.entries.length - keep.length;
+          saveSidecar(state.cfg.suppress.sidecar, { version: 1, entries: keep });
+          return { content: [json({ removed, remaining: keep.length, file: state.cfg.suppress.sidecar })] };
+        }
+
+        return { content: [json(lintSuppressions(sidecar, cache, new Date()))] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------- doctor
+  server.registerTool(
+    "visual_doctor",
+    {
+      title: "Check the environment and the production guard",
+      description:
+        "Verifies the browser, the config, the target URL, the suppression store, and — when you pass " +
+        "artifactsDir — scans a build output for leftover data-visual-ok / data-visual-expect attributes. " +
+        "Use artifactsDir:'dist' before shipping to prove the strip plugin actually ran.",
+      inputSchema: {
+        url: z.string().optional().describe("URL to probe for reachability. Defaults to config.baseUrl."),
+        artifactsDir: z.string().optional().describe("Build output directory to scan for leftover attributes (e.g. dist, out, build)."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await runDoctor(state.cfg, state.configSource, {
+          artifactsDir: args.artifactsDir ?? null,
+          url: args.url ?? null,
+        });
+        return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+}

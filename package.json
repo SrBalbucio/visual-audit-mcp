@@ -1,0 +1,42 @@
+{
+  "name": "visual-audit-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that enumerates suspicious visual conditions in HTML/CSS/JS/React pages and hands them to the model for judgement. It never decides what is a bug.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "visual-audit-mcp": "./dist/index.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./plugins/vite": "./dist/plugins/vite.js",
+    "./plugins/babel": "./plugins/strip-visual-ok.cjs"
+  },
+  "files": [
+    "dist",
+    "plugins",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -p tsconfig.json -w",
+    "start": "node dist/index.js",
+    "smoke": "node dist/test/smoke.js",
+    "test:strip": "node plugins/test-strip.mjs",
+    "test": "npm run build && npm run test:strip && npm run smoke"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "playwright-core": "^1.49.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@babel/core": "^8.1.4",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  }
+}

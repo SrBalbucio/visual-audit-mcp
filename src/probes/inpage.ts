@@ -1,0 +1,808 @@
+/**
+ * The in-page collector.
+ *
+ * IMPORTANT: this function is serialised and executed inside the page by
+ * Playwright. It must be completely self-contained — no imports at runtime,
+ * no references to module scope, no closures. Types are erased at build time
+ * so type-only imports are safe.
+ *
+ * Design rule: a probe reports a CONDITION with evidence. It never decides
+ * whether the condition is intended. `confidence` is confidence that the
+ * measurement is correct, not that the thing is a bug.
+ */
+
+import type { RawFinding, ElementRef, Bbox, Severity, SuppressionHit } from "../types.js";
+
+export interface CollectorOptions {
+  maxElements: number;
+  includeInfo: boolean;
+  /** null = every rule */
+  rules: string[] | null;
+}
+
+export interface CollectorOutput {
+  findings: RawFinding[];
+  meta: {
+    elementsScanned: number;
+    durationMs: number;
+    viewportWidth: number;
+    viewportHeight: number;
+    docScrollWidth: number;
+    docClientWidth: number;
+  };
+}
+
+export async function collectInPage(options: CollectorOptions): Promise<CollectorOutput> {
+  const started = Date.now();
+  const MAX = options.maxElements || 4000;
+  const wanted = (rule: string): boolean =>
+    options.rules === null ? true : options.rules.indexOf(rule) !== -1;
+  const out: RawFinding[] = [];
+
+  const SKIP_TAGS = new Set([
+    "script", "style", "link", "meta", "head", "title", "template", "br",
+    "source", "track", "param", "noscript", "svg", "path", "circle", "rect",
+    "line", "polyline", "polygon", "g", "defs", "use", "symbol", "clippath",
+    "lineargradient", "radialgradient", "stop", "text", "tspan",
+  ]);
+  const FORM_TAGS = new Set(["input", "select", "textarea", "option"]);
+  const INTERACTIVE =
+    "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[tabindex]:not([tabindex='-1'])";
+
+  // ---------- colour ----------
+
+  interface RGBA { r: number; g: number; b: number; a: number }
+
+  const parseColor = (input: string | null | undefined): RGBA | null => {
+    if (!input) return null;
+    const s = String(input).trim().toLowerCase();
+    if (s === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+    const m = s.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.%]+))?\s*\)$/);
+    if (m) {
+      const a = m[4] === undefined ? 1 : (m[4].endsWith("%") ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+      return { r: +m[1], g: +m[2], b: +m[3], a };
+    }
+    const c = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+    if (c) {
+      return {
+        r: Math.round(parseFloat(c[1]) * 255),
+        g: Math.round(parseFloat(c[2]) * 255),
+        b: Math.round(parseFloat(c[3]) * 255),
+        a: c[4] === undefined ? 1 : parseFloat(c[4]),
+      };
+    }
+    const hex = s.match(/^#([0-9a-f]{3,8})$/);
+    if (hex) {
+      const h = hex[1];
+      const expand = (x: string): number => parseInt(x.length === 1 ? x + x : x, 16);
+      if (h.length === 3 || h.length === 4) {
+        return { r: expand(h[0]), g: expand(h[1]), b: expand(h[2]), a: h.length === 4 ? expand(h[3]) / 255 : 1 };
+      }
+      if (h.length === 6 || h.length === 8) {
+        return {
+          r: parseInt(h.slice(0, 2), 16),
+          g: parseInt(h.slice(2, 4), 16),
+          b: parseInt(h.slice(4, 6), 16),
+          a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+        };
+      }
+    }
+    return null;
+  };
+
+  const channel = (v: number): number => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const luminance = (c: RGBA): number => 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+  const contrast = (a: RGBA, b: RGBA): number => {
+    const l1 = luminance(a);
+    const l2 = luminance(b);
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const composite = (top: RGBA, under: RGBA): RGBA => {
+    const a = top.a + under.a * (1 - top.a);
+    if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
+    return {
+      r: Math.round((top.r * top.a + under.r * under.a * (1 - top.a)) / a),
+      g: Math.round((top.g * top.a + under.g * under.a * (1 - top.a)) / a),
+      b: Math.round((top.b * top.a + under.b * under.a * (1 - top.a)) / a),
+      a,
+    };
+  };
+  const fmt = (c: RGBA): string =>
+    `rgba(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}, ${Math.round(c.a * 100) / 100})`;
+
+  // ---------- text ----------
+
+  const ownText = (el: Element): string => {
+    let text = "";
+    for (let i = 0; i < el.childNodes.length; i++) {
+      const n = el.childNodes[i];
+      if (n.nodeType === 3) text += n.nodeValue || "";
+    }
+    return text.replace(/\s+/g, " ").trim();
+  };
+
+  const descendantsHaveText = (el: Element): boolean => {
+    const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+    return t.length > 0;
+  };
+
+  // ---------- suppression attributes ----------
+
+  const parseSuppression = (raw: string): { rules: string[]; why: string | null; until: string | null } => {
+    const parts = raw.split(";");
+    const head = (parts[0] || "").trim();
+    const rules = head === "" || head === "*"
+      ? ["*"]
+      : head.split(",").map((r) => r.trim()).filter(Boolean);
+    let why: string | null = null;
+    let until: string | null = null;
+    for (let i = 1; i < parts.length; i++) {
+      const kv = parts[i];
+      const eq = kv.indexOf("=");
+      if (eq === -1) continue;
+      const k = kv.slice(0, eq).trim();
+      const v = kv.slice(eq + 1).trim();
+      if (k === "why") why = v;
+      if (k === "until") until = v;
+    }
+    return { rules: rules.length ? rules : ["*"], why, until };
+  };
+
+  const readSuppressions = (el: Element): SuppressionHit[] => {
+    const hits: SuppressionHit[] = [];
+    let cur: Element | null = el;
+    let depth = 0;
+    while (cur && depth < 8) {
+      const pairs: Array<[string, "ignore" | "expected"]> = [
+        ["data-visual-ok", "ignore"],
+        ["data-visual-expect", "expected"],
+      ];
+      for (let p = 0; p < pairs.length; p++) {
+        const attr = pairs[p][0];
+        const mode = pairs[p][1];
+        const v = cur.getAttribute(attr);
+        if (v !== null && v !== "") {
+          const parsed = parseSuppression(v);
+          for (let r = 0; r < parsed.rules.length; r++) {
+            hits.push({
+              rule: parsed.rules[r],
+              why: parsed.why,
+              until: parsed.until,
+              mode,
+              origin: "attr",
+              ref: `${attr}="${v}"`,
+            });
+          }
+        }
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    return hits;
+  };
+
+  // ---------- geometry ----------
+
+  const rectOf = (el: Element): Bbox => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  };
+
+  const intersects = (a: Bbox, b: Bbox): number => {
+    const x = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+    const y = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+    return x * y;
+  };
+
+  const area = (b: Bbox): number => Math.max(0, b.width) * Math.max(0, b.height);
+
+  // ---------- selectors ----------
+
+  const selectorOf = (el: Element): string => {
+    if (!el || el.nodeType !== 1) return "";
+    const parts: string[] = [];
+    let cur: Element | null = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 6) {
+      if (cur.id) {
+        try {
+          if (document.querySelectorAll("#" + CSS_escape(cur.id)).length === 1) {
+            parts.unshift("#" + CSS_escape(cur.id));
+            break;
+          }
+        } catch { /* ignore */ }
+      }
+      const tid = cur.getAttribute("data-testid") || cur.getAttribute("data-test-id");
+      if (tid) {
+        parts.unshift(`[data-testid="${tid.replace(/"/g, '\\"')}"]`);
+        break;
+      }
+      let seg = cur.tagName.toLowerCase();
+      const parent: Element | null = cur.parentElement;
+      if (parent) {
+        let sameTag = 0;
+        let index = 0;
+        for (let i = 0; i < parent.children.length; i++) {
+          const c: Element = parent.children[i];
+          if (c.tagName === cur.tagName) {
+            sameTag++;
+            if (c === cur) index = sameTag;
+          }
+        }
+        if (sameTag > 1) seg += `:nth-of-type(${index})`;
+      }
+      if (seg === "body" || seg === "html") {
+        parts.unshift(seg);
+        break;
+      }
+      parts.unshift(seg);
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.join(" > ");
+  };
+
+  // CSS.escape is not always typed in older lib.dom; keep a local shim.
+  const CSS_escape = (s: string): string => {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(s);
+    return s.replace(/[^a-zA-Z0-9_-]/g, (m) => "\\" + m);
+  };
+
+  // ---------- react ----------
+
+  const reactInfo = (el: Element): { component: string | null; source: ElementRef["source"] } => {
+    let keys: string[] = [];
+    try {
+      keys = Object.keys(el as unknown as object);
+    } catch {
+      return { component: null, source: null };
+    }
+    let fiberKey: string | null = null;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k.indexOf("__reactFiber$") === 0 || k.indexOf("__reactInternalInstance$") === 0) {
+        fiberKey = k;
+        break;
+      }
+    }
+    if (!fiberKey) return { component: null, source: null };
+
+    let component: string | null = null;
+    let source: ElementRef["source"] = null;
+    let fiber: any = (el as any)[fiberKey];
+    let guard = 0;
+    while (fiber && guard++ < 60) {
+      const type = fiber.type;
+      if (!component && type) {
+        if (typeof type === "function") {
+          component = type.displayName || type.name || null;
+        } else if (typeof type === "object") {
+          const inner = type.render || type.type;
+          if (typeof inner === "function") component = inner.displayName || inner.name || null;
+          else if (type.displayName) component = type.displayName;
+        }
+      }
+      const dbg = fiber._debugSource;
+      if (!source && dbg && dbg.fileName) {
+        source = { file: String(dbg.fileName), line: Number(dbg.lineNumber) || 0 };
+        if (dbg.columnNumber != null) source.column = Number(dbg.columnNumber);
+      }
+      if (component && source) break;
+      fiber = fiber.return;
+    }
+    if (component === "ForwardRef" || component === "Memo") component = null;
+    return { component, source };
+  };
+
+  const toRef = (el: Element): ElementRef => {
+    const r = reactInfo(el);
+    const cls = typeof el.className === "string"
+      ? el.className.split(/\s+/).filter(Boolean)
+      : [];
+    const txt = ownText(el);
+    return {
+      selector: selectorOf(el),
+      tag: el.tagName.toLowerCase(),
+      id: el.id || null,
+      classes: cls.slice(0, 6),
+      testId: el.getAttribute("data-testid") || el.getAttribute("data-test-id") || null,
+      component: r.component,
+      source: r.source,
+      text: txt ? txt.slice(0, 120) : null,
+    };
+  };
+
+  // ---------- visibility ----------
+
+  const styleCache = new Map<Element, CSSStyleDeclaration>();
+  const styleOf = (el: Element): CSSStyleDeclaration => {
+    let s = styleCache.get(el);
+    if (!s) {
+      s = window.getComputedStyle(el);
+      styleCache.set(el, s);
+    }
+    return s;
+  };
+
+  const displayed = (el: Element): boolean => {
+    let cur: Element | null = el;
+    let depth = 0;
+    while (cur && depth < 40) {
+      const s = styleOf(cur);
+      if (s.display === "none") return false;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return true;
+  };
+
+  const effectiveBackground = (
+    el: Element,
+  ): { color: RGBA | null; complex: boolean; fromSelector: string } => {
+    let cur: Element | null = el;
+    let depth = 0;
+    let complex = false;
+    while (cur && depth < 40) {
+      const s = styleOf(cur);
+      if (s.backgroundImage && s.backgroundImage !== "none") complex = true;
+      if (cur.tagName === "IMG" || cur.tagName === "VIDEO" || cur.tagName === "CANVAS") complex = true;
+      const bg = parseColor(s.backgroundColor);
+      if (bg && bg.a > 0.02) {
+        return { color: composite(bg, { r: 255, g: 255, b: 255, a: 1 }), complex, fromSelector: selectorOf(cur) };
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    const rootBg = parseColor(styleOf(document.documentElement).backgroundColor);
+    if (rootBg && rootBg.a > 0.02) {
+      return { color: rootBg, complex, fromSelector: "html" };
+    }
+    return { color: { r: 255, g: 255, b: 255, a: 1 }, complex, fromSelector: "#canvas" };
+  };
+
+  // ---------- emit ----------
+
+  const emit = (
+    rule: string,
+    severity: Severity,
+    confidence: number,
+    el: Element,
+    evidence: Record<string, unknown>,
+    question: string,
+  ): void => {
+    if (!wanted(rule)) return;
+    if (severity === "info" && !options.includeInfo) return;
+    const hits = readSuppressions(el);
+    // Pick the most specific matching suppression for this rule; the Node side
+    // re-validates expiry and sidecar entries.
+    let chosen: SuppressionHit | null = null;
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      if (h.rule === "*" || h.rule === rule) {
+        if (!chosen || (h.rule === rule && chosen.rule === "*")) chosen = h;
+      }
+    }
+    out.push({
+      rule,
+      severity,
+      confidence: Math.round(confidence * 100) / 100,
+      element: toRef(el),
+      bbox: rectOf(el),
+      evidence,
+      question,
+      suppression: chosen,
+    });
+  };
+
+  // ---------- collect elements ----------
+
+  const all = document.querySelectorAll("body *");
+  const limit = Math.min(all.length, MAX);
+  const elements: Element[] = [];
+  for (let i = 0; i < limit; i++) {
+    const el = all[i];
+    const tag = el.tagName.toLowerCase();
+    if (SKIP_TAGS.has(tag)) continue;
+    elements.push(el);
+  }
+
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  // ---------- rule: text colour ----------
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    const text = ownText(el);
+    if (!text) continue;
+    if (!displayed(el)) continue;
+    const s = styleOf(el);
+    const fg = parseColor(s.color);
+    if (!fg) continue;
+    const size = parseFloat(s.fontSize) || 16;
+    const weight = parseInt(s.fontWeight, 10) || 400;
+    const large = size >= 24 || (size >= 18.66 && weight >= 700);
+    const required = large ? 3 : 4.5;
+
+    if (fg.a < 0.05) {
+      emit(
+        "invisible-text",
+        "critical",
+        0.95,
+        el,
+        { color: s.color, alpha: fg.a, text: text.slice(0, 80) },
+        "O texto está com alfa ~0 (invisível). É intencional (ex.: rótulo para leitor de tela) ou sumiu?",
+      );
+      continue;
+    }
+
+    const bg = effectiveBackground(el);
+    if (!bg.color) continue;
+    const fgOverBg = fg.a < 1 ? composite(fg, bg.color) : fg;
+    const ratio = Math.round(contrast(fgOverBg, bg.color) * 100) / 100;
+
+    if (!bg.complex && ratio <= 1.05) {
+      emit(
+        "text-same-as-background",
+        "critical",
+        0.97,
+        el,
+        {
+          color: s.color,
+          background: fmt(bg.color),
+          backgroundFrom: bg.fromSelector,
+          ratio,
+          text: text.slice(0, 80),
+        },
+        "A cor do texto é (praticamente) igual ao fundo. O texto está visível para o usuário ou está sumindo?",
+      );
+      continue;
+    }
+
+    if (ratio < required) {
+      const severity: Severity = ratio < 3 ? "major" : "minor";
+      emit(
+        "low-contrast",
+        severity,
+        bg.complex ? 0.55 : 0.92,
+        el,
+        {
+          color: s.color,
+          background: fmt(bg.color),
+          backgroundFrom: bg.fromSelector,
+          gradientOrImage: bg.complex,
+          ratio,
+          required,
+          fontSizePx: size,
+          bold: weight >= 700,
+          text: text.slice(0, 80),
+        },
+        `Contraste ${ratio}:1 (WCAG pede ${required}:1 para este tamanho). É uma escolha de marca ou uma regressão de estilo?` +
+          (bg.complex ? " Atenção: o fundo tem gradiente/imagem, a razão é estimada." : ""),
+      );
+    }
+  }
+
+  // ---------- rule: zero size with content ----------
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!displayed(el)) continue;
+    const b = rectOf(el);
+    const hasContent = ownText(el).length > 0 || descendantsHaveText(el);
+    if (!hasContent) continue;
+    const s = styleOf(el);
+
+    // The classic visually-hidden pattern is deliberate: tiny, clipped,
+    // absolutely positioned. Reporting it as a bug teaches the model to
+    // distrust the whole report, so it is info only.
+    const srOnly =
+      b.width <= 2 && b.height <= 2 && s.position === "absolute" && (s.overflow === "hidden" || s.clipPath !== "none");
+    if (srOnly) {
+      emit(
+        "visually-hidden-pattern",
+        "info",
+        0.9,
+        el,
+        { width: b.width, height: b.height, overflow: s.overflow, clipPath: s.clipPath },
+        "Parece o padrão .sr-only (conteúdo só para leitor de tela). Confirme que é intencional.",
+      );
+      continue;
+    }
+
+    if (b.width >= 1 && b.height >= 1) continue;
+
+    // If the collapse is caused by a child that collapsed, report the child,
+    // not the wrapper. Otherwise every ancestor of a hidden element is noise.
+    let causedDeeper = false;
+    for (let c = 0; c < el.children.length; c++) {
+      const child = el.children[c];
+      const cb = rectOf(child);
+      if (cb.height <= 1 && descendantsHaveText(child)) {
+        causedDeeper = true;
+        break;
+      }
+    }
+    if (causedDeeper) continue;
+
+    emit(
+      "zero-size-with-content",
+      "critical",
+      0.85,
+      el,
+      {
+        width: b.width,
+        height: b.height,
+        display: s.display,
+        overflow: s.overflow,
+        text: ownText(el).slice(0, 80) || descendantsHaveText(el),
+      },
+      "O elemento tem conteúdo mas ocupa 0 de largura/altura. O conteúdo deveria aparecer?",
+    );
+  }
+
+  // ---------- rule: clipped overflow ----------
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    const tag = el.tagName.toLowerCase();
+    if (FORM_TAGS.has(tag)) continue;
+    if (!displayed(el)) continue;
+    const s = styleOf(el);
+    const clipsX = s.overflowX === "hidden" || s.overflowX === "clip";
+    const clipsY = s.overflowY === "hidden" || s.overflowY === "clip";
+    if (!clipsX && !clipsY) continue;
+    // A degenerate box is a zero-size problem, not a clipping problem.
+    if (el.clientWidth < 2 || el.clientHeight < 2) continue;
+    // The visually-hidden pattern clips on purpose; it is reported separately.
+    if (s.position === "absolute" && el.clientWidth <= 2 && el.clientHeight <= 2) continue;
+
+    const overX = clipsX && el.scrollWidth > el.clientWidth + 4;
+    const overY = clipsY && el.scrollHeight > el.clientHeight + 4;
+    if (!overX && !overY) continue;
+
+    const ellipsis = s.textOverflow === "ellipsis" && overX;
+    const clamp = s.getPropertyValue("-webkit-line-clamp");
+    if (ellipsis || (clamp && clamp !== "none")) {
+      emit(
+        "text-truncated",
+        "info",
+        0.7,
+        el,
+        {
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          lineClamp: clamp || null,
+          textOverflow: s.textOverflow,
+          text: ownText(el).slice(0, 80) || descendantsHaveText(el),
+        },
+        "Texto truncado por ellipsis/line-clamp. É o comportamento desejado ou o conteúdo está sendo escondido?",
+      );
+      continue;
+    }
+
+    emit(
+      "overflow-clipped",
+      "major",
+      0.85,
+      el,
+      {
+        overflowX: s.overflowX,
+        overflowY: s.overflowY,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        overflowingX: el.scrollWidth - el.clientWidth,
+        overflowingY: el.scrollHeight - el.clientHeight,
+        text: ownText(el).slice(0, 60) || null,
+      },
+      "O container corta o próprio conteúdo (overflow hidden com conteúdo maior). O corte é pretendido?",
+    );
+  }
+
+  // ---------- rule: overlap between static siblings ----------
+
+  const byParent = new Map<Element, Element[]>();
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!displayed(el)) continue;
+    const s = styleOf(el);
+    if (s.position !== "static") continue;
+    if (s.display === "contents") continue;
+    const b = rectOf(el);
+    if (area(b) < 100) continue;
+    const parent = el.parentElement;
+    if (!parent) continue;
+    let group = byParent.get(parent);
+    if (!group) {
+      group = [];
+      byParent.set(parent, group);
+    }
+    group.push(el);
+  }
+
+  byParent.forEach((group) => {
+    if (group.length < 2 || group.length > 40) return;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i];
+        const b = group[j];
+        const ra = rectOf(a);
+        const rb = rectOf(b);
+        const inter = intersects(ra, rb);
+        if (inter <= 0) continue;
+        const minArea = Math.min(area(ra), area(rb));
+        if (minArea <= 0) continue;
+        const ratio = inter / minArea;
+        if (ratio < 0.25) continue;
+        // Text on top of text is the most suspicious case.
+        const aText = ownText(a);
+        const bText = ownText(b);
+        if (!aText && !bText) continue;
+        const sa = styleOf(a);
+        const sb = styleOf(b);
+        // A deliberate stack usually uses transform/translate or negative z-index tricks.
+        const deliberate =
+          (sa.transform !== "none" && sa.transform.indexOf("matrix") === 0 && sa.opacity !== "1") ||
+          (sb.transform !== "none" && sb.transform.indexOf("matrix") === 0 && sb.opacity !== "1");
+        if (deliberate) continue;
+        emit(
+          "overlap-static-siblings",
+          "major",
+          0.72,
+          a,
+          {
+            overlapRatio: Math.round(ratio * 100) / 100,
+            overlapArea: Math.round(inter),
+            withElement: toRef(b),
+            aText: aText.slice(0, 60) || null,
+            bText: bText.slice(0, 60) || null,
+            aMargin: `${sa.marginTop}/${sa.marginBottom}`,
+          },
+          "Dois irmãos em fluxo normal estão sobrepostos. É um empilhamento proposital ou um layout que quebrou?",
+        );
+        break; // one report per element is enough; the cluster handles the rest
+      }
+    }
+  });
+
+  // ---------- rule: interactive element occluded ----------
+
+  const interactive = document.querySelectorAll(INTERACTIVE);
+  for (let i = 0; i < interactive.length && i < 600; i++) {
+    const el = interactive[i];
+    if (!displayed(el)) continue;
+    const s = styleOf(el);
+    if (s.pointerEvents === "none") continue;
+    const b = rectOf(el);
+    if (area(b) < 200) continue;
+    if (b.x + b.width / 2 < 0 || b.x + b.width / 2 >= vw) continue;
+    if (b.y + b.height / 2 < 0 || b.y + b.height / 2 >= vh) continue;
+    const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+    if (!hit) continue;
+    if (hit === el || el.contains(hit) || hit.contains(el)) continue;
+    if (hit.tagName === "HTML" || hit.tagName === "BODY") continue;
+    emit(
+      "interactive-occluded",
+      "critical",
+      0.8,
+      el,
+      {
+        coverer: toRef(hit),
+        covererPosition: styleOf(hit).position,
+        covererZIndex: styleOf(hit).zIndex,
+        bbox: b,
+      },
+      "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
+    );
+  }
+
+  // ---------- rule: tiny hit target ----------
+
+  for (let i = 0; i < interactive.length && i < 600; i++) {
+    const el = interactive[i];
+    if (!displayed(el)) continue;
+    const b = rectOf(el);
+    if (b.width === 0 || b.height === 0) continue;
+    if (b.width >= 24 && b.height >= 24) continue;
+    if (el.tagName === "A" && el.closest("p, li, td, span")) continue;
+    emit(
+      "tiny-hit-target",
+      "info",
+      0.65,
+      el,
+      { width: Math.round(b.width), height: Math.round(b.height), min: 24 },
+      "Alvo de toque menor que 24x24px (WCAG 2.5.8). É intencional (link inline) ou difícil de clicar?",
+    );
+  }
+
+  // ---------- rule: offscreen ----------
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!displayed(el)) continue;
+    const b = rectOf(el);
+    if (b.width < 2 || b.height < 2) continue;
+    const s = styleOf(el);
+    if (s.position === "fixed") continue;
+    const horizontal = b.x + b.width <= 0 || b.x >= vw;
+    const above = b.y + b.height <= 0;
+    if (!horizontal && !above) continue;
+    // Ignore anything living inside a scroll container: it is reachable.
+    let inScroller = false;
+    let cur: Element | null = el.parentElement;
+    let depth = 0;
+    while (cur && depth < 20) {
+      const cs = styleOf(cur);
+      if (cs.overflowX === "auto" || cs.overflowX === "scroll" || cs.overflowY === "auto" || cs.overflowY === "scroll") {
+        inScroller = true;
+        break;
+      }
+      cur = cur.parentElement;
+      depth++;
+    }
+    if (inScroller) continue;
+    emit(
+      "element-offscreen",
+      "major",
+      0.78,
+      el,
+      {
+        bbox: b,
+        viewport: { width: vw, height: vh },
+        direction: horizontal ? (b.x >= vw ? "right" : "left") : "top",
+        text: ownText(el).slice(0, 60) || null,
+      },
+      "O elemento está inteiramente fora da viewport e não está dentro de um container com scroll. Deveria estar visível?",
+    );
+  }
+
+  // ---------- rule: document horizontal overflow ----------
+
+  const doc = document.documentElement;
+  if (doc.scrollWidth > doc.clientWidth + 2) {
+    const culprits: ElementRef[] = [];
+    for (let i = 0; i < elements.length && culprits.length < 8; i++) {
+      const el = elements[i];
+      if (!displayed(el)) continue;
+      const s = styleOf(el);
+      if (s.position === "fixed") continue;
+      const b = rectOf(el);
+      if (b.width < 2) continue;
+      if (b.x + b.width <= doc.clientWidth + 2) continue;
+      if (culprits.some((c) => c.selector === selectorOf(el))) continue;
+      culprits.push(toRef(el));
+    }
+    emit(
+      "document-horizontal-overflow",
+      "major",
+      0.93,
+      doc,
+      {
+        scrollWidth: doc.scrollWidth,
+        clientWidth: doc.clientWidth,
+        overflowingBy: doc.scrollWidth - doc.clientWidth,
+        culprits,
+      },
+      "A página tem rolagem horizontal. É intencional (carrossel full-bleed) ou algum elemento está estourando?",
+    );
+  }
+
+  return {
+    findings: out,
+    meta: {
+      elementsScanned: elements.length,
+      durationMs: Date.now() - started,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      docScrollWidth: doc.scrollWidth,
+      docClientWidth: doc.clientWidth,
+    },
+  };
+}

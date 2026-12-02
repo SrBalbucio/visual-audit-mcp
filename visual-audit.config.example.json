@@ -1,0 +1,25 @@
+{
+  "baseUrl": "http://localhost:5173",
+  "viewports": "auto",
+  "maxViewports": 10,
+  "passes": 2,
+  "mode": "fast",
+  "determinism": "strict",
+  "budget": {
+    "maxFindings": 40,
+    "maxImages": 10
+  },
+  "auth": {
+    "storageState": null
+  },
+  "browser": {
+    "mode": "launch",
+    "cdpEndpoint": null,
+    "executablePath": null
+  },
+  "suppress": {
+    "sidecar": ".visual-audit/suppressions.json",
+    "cache": ".visual-audit/cache.json"
+  },
+  "timeoutMs": 30000
+}
