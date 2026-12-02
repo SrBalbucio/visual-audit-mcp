@@ -533,6 +533,16 @@ export function registerTools(server: McpServer, state: ServerState): void {
         mode: z.enum(["fast", "deep"]).optional().describe("Audit mode per route. Default fast."),
         engine: z.enum(["chromium", "webkit", "firefox"]).optional().describe("Engine for both discovery and audit."),
         maxFindingsPerRoute: z.number().int().min(1).max(100).optional().describe("Budget per route. Default 15."),
+        concurrency: z
+          .number()
+          .int()
+          .min(1)
+          .max(8)
+          .optional()
+          .describe(
+            "Routes audited at the same time. Default 3. Each route gets its own browser context, so results are " +
+              "identical at any value; this only trades wall-clock for memory.",
+          ),
       },
     },
     async (args) => {
@@ -550,6 +560,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
             mode: args.mode,
             engine: args.engine,
             maxFindingsPerRoute: args.maxFindingsPerRoute,
+            concurrency: args.concurrency,
           },
           (audit) => remember(state, audit),
         );

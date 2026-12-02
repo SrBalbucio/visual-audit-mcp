@@ -359,6 +359,12 @@ async function main(): Promise<void> {
     assert.ok(sweep.summary.findingsTotal > 0, "no findings across the site");
   });
 
+  check("crawl runs routes in parallel without cross-talk", () => {
+    assert.ok(sweep.concurrency >= 2, `concurrency = ${sweep.concurrency}`);
+    const sessions = sweep.routes.map((r) => r.sessionId).filter(Boolean);
+    assert.equal(new Set(sessions).size, sessions.length, "two routes shared a session id");
+  });
+
   check("crawl aggregates one defect across routes instead of duplicating it", () => {
     const shared = sweep.clusters.find((c) => c.rule === "text-same-as-background");
     assert.ok(shared, `clusters: ${sweep.clusters.map((c) => c.rule).join(", ")}`);

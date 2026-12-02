@@ -58,6 +58,10 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
   regra de `fill-available` migrou para sintoma observado (altura ≈ viewport + conteúdo quase vazio).
 - Em WebKit, `-webkit-fill-available` **propaga** o tamanho para o pai, então "filho maior que o pai"
   também não serve como detector. O discriminador que funciona está descrito no bloco da regra.
+- **O bloco de cache em `runAudit` é síncrono de propósito** (`loadCache` → `updateCache` →
+  `saveCache` sem nenhum `await` no meio). É o que torna seguro o crawl paralelo escrever no mesmo
+  arquivo. Se alguém inserir um `await` ali, dois audits concorrentes passam a perder atualizações.
+  Não mexa sem colocar a escrita atrás de um mutex.
 - O crawl é **same-site por links**: nada de `pushState` sem `<a href>`, nada de formulário, nada de
   rota atrás de login sem `storageState`. Não transforme isso num crawler genérico.
 - Texto que estoura a própria caixa **não** aparece nas regras baseadas em box: os retângulos dos

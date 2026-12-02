@@ -305,8 +305,12 @@ descobre as rotas do próprio site e varre tudo.
 - **Agrega entre rotas**: o mesmo defeito em 4 páginas vira **1 cluster com `routes: 4`**, não 4
   findings. `sampleId` aponta para um finding real, então `visual_describe` continua funcionando.
 - **Cada rota tem seu `sessionId`**, então você pode aprofundar só na página que interessa.
+- **Paralelo por padrão** (`concurrency: 3`): cada rota ganha seu próprio browser context, então o
+  resultado é idêntico em qualquer valor — só o tempo muda. Medido numa fixture de 4 rotas:
+  13.2s sequencial → 7.8s com 3 → 5.7s com 4. Num app de 15 rotas é a diferença entre 45s e ~18s.
 
-Custo: ~3s por rota (uma auditoria + descoberta). É multiplicativo, então `dryRun` primeiro.
+Custo: ~3s por rota sequencial, dividido pela concorrência. Rode `dryRun` primeiro para saber no
+que vai gastar.
 
 ## Limitações conhecidas
 

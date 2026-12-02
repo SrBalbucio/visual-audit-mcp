@@ -29,6 +29,12 @@ export interface CrawlOptions {
   mode?: Mode;
   engine?: EngineId;
   maxFindingsPerRoute?: number;
+  /**
+   * Routes audited at the same time. Each one gets its own browser context, so
+   * they cannot interfere; the limit bounds memory and CPU, not correctness.
+   * Default 3.
+   */
+  concurrency?: number;
 }
 
 export interface CrawlRoute {
@@ -58,6 +64,7 @@ export interface CrawlResult {
   dryRun: boolean;
   discovered: number;
   audited: number;
+  concurrency: number;
   durationMs: number;
   routes: CrawlRoute[];
   clusters: CrawlCluster[];
@@ -198,6 +205,33 @@ function pathOf(url: string): string {
   }
 }
 
+/**
+ * Bounded worker pool that preserves input order.
+ *
+ * Results are collected by index, so clustering downstream stays deterministic
+ * regardless of which route finishes first.
+ */
+async function pool<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const size = Math.max(1, Math.min(limit, items.length));
+  let next = 0;
+
+  const runners = Array.from({ length: size }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+
+  await Promise.all(runners);
+  return results;
+}
+
 export async function crawl(
   cfg: Config,
   options: CrawlOptions,
@@ -211,12 +245,15 @@ export async function crawl(
     ? options.routes.map((r) => ({ url: normalize(r, startUrl) ?? r, depth: 0 }))
     : await discoverRoutes(cfg, startUrl, engine, options);
 
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 3, 8));
+
   if (options.dryRun) {
     return {
       startUrl,
       dryRun: true,
       discovered: discovered.length,
       audited: 0,
+      concurrency,
       durationMs: Date.now() - started,
       routes: discovered.map((d) => ({ url: d.url, path: pathOf(d.url), depth: d.depth, findings: 0, rules: {} })),
       clusters: [],
@@ -231,10 +268,7 @@ export async function crawl(
   const routeConfig: Config = { ...cfg, maxViewports: Math.min(cfg.maxViewports, 3) };
   const perRoute = options.maxFindingsPerRoute ?? 15;
 
-  const routes: CrawlRoute[] = [];
-  const allFindings: Array<{ finding: AuditResult["findings"][number]; route: string }> = [];
-
-  for (const entry of discovered) {
+  const audited = await pool(discovered, concurrency, async (entry) => {
     try {
       const audit = await runAudit(routeConfig, {
         url: entry.url,
@@ -243,25 +277,32 @@ export async function crawl(
         maxFindings: perRoute,
       });
       onSession?.(audit);
-      for (const finding of audit.findings) allFindings.push({ finding, route: entry.url });
-      routes.push({
+      const route: CrawlRoute = {
         url: entry.url,
         path: pathOf(entry.url),
         depth: entry.depth,
         sessionId: audit.sessionId,
         findings: audit.findings.length,
         rules: countBy(audit.findings, (f) => f.rule),
-      });
+      };
+      return { route, findings: audit.findings };
     } catch (err) {
-      routes.push({
+      const route: CrawlRoute = {
         url: entry.url,
         path: pathOf(entry.url),
         depth: entry.depth,
         findings: 0,
         rules: {},
         error: (err as Error).message.split("\n")[0],
-      });
+      };
+      return { route, findings: [] as AuditResult["findings"] };
     }
+  });
+
+  const routes: CrawlRoute[] = audited.map((a) => a.route);
+  const allFindings: Array<{ finding: AuditResult["findings"][number]; route: string }> = [];
+  for (const entry of audited) {
+    for (const finding of entry.findings) allFindings.push({ finding, route: entry.route.url });
   }
 
   // Aggregate across routes: the same defect usually appears on many pages,
@@ -330,6 +371,7 @@ export async function crawl(
     dryRun: false,
     discovered: discovered.length,
     audited: routes.filter((r) => !r.error).length,
+    concurrency,
     durationMs: Date.now() - started,
     routes,
     clusters: ranked.slice(0, MAX_CLUSTERS),
