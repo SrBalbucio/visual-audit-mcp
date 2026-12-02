@@ -113,6 +113,19 @@ jobs:
 
           echo "exchange status: $code"
           echo "exchange body: $(head -c 400 /tmp/exchange.json 2>/dev/null)"
+
+          echo "--- identity this workflow presents (compare these with the npmjs form) ---"
+          python3 - "$id_token" <<'PY'
+          import sys, json, base64
+          token = sys.argv[1]
+          payload = token.split('.')[1]
+          payload += '=' * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          for key in ('repository', 'repository_owner', 'ref', 'event_name',
+                      'workflow_ref', 'job_workflow_ref', 'environment',
+                      'repository_visibility'):
+              print(f'{key}: {claims.get(key)}')
+          PY
           case "$code" in
             200|201) echo "::notice::the trusted publisher accepted this workflow identity" ;;
             404|401|403) echo "::error::the registry rejected this workflow; the trusted publisher configuration does not match" ;;
