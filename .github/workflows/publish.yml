@@ -19,11 +19,11 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -68,14 +68,13 @@ jobs:
         if: ${{ inputs.dry_run != true }}
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ github.ref_name }}
         run: |
           set -e
           if [ -z "$NPM_TOKEN" ]; then
             echo "::notice::NPM_TOKEN absent, skipping the public registry"
             exit 0
           fi
-          version="${VERSION#v}"
+          version="$(node -p "require('./package.json').version")"
           if npm view "visual-audit-mcp@${version}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
             echo "::notice::visual-audit-mcp@${version} is already on the public registry"
             exit 0
@@ -86,14 +85,13 @@ jobs:
         if: ${{ inputs.dry_run != true }}
         env:
           HYPER_NPM_TOKEN: ${{ secrets.HYPER_NPM_TOKEN }}
-          VERSION: ${{ github.ref_name }}
         run: |
           set -e
           if [ -z "$HYPER_NPM_TOKEN" ]; then
             echo "::notice::HYPER_NPM_TOKEN absent, skipping the internal registry"
             exit 0
           fi
-          version="${VERSION#v}"
+          version="$(node -p "require('./package.json').version")"
           if npm view "visual-audit-mcp@${version}" version --registry https://npm.dev.hyperpowered.net >/dev/null 2>&1; then
             echo "::notice::visual-audit-mcp@${version} is already on the internal registry"
             exit 0
