@@ -43,6 +43,7 @@ Antes de propor a regra, verifique os três maiores geradores de falso positivo:
 | `src/compare.ts` | diff entre engines e classificação root/propagated |
 | `src/suppress.ts` | atributos, sidecar, lint |
 | `src/init.ts` | configuração por harness |
+| `src/skill.ts` | instalação da skill e manifesto de versão/hash |
 | `plugins/` | remoção dos atributos em produção |
 
 ## Commits

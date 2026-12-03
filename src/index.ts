@@ -9,7 +9,8 @@ import { runAudit } from "./audit.js";
 import { crawl } from "./crawl.js";
 import { compareEngines } from "./compare.js";
 import { runDoctor } from "./doctor.js";
-import { buildReport, renderReport, writeJsonConfig, type HarnessId } from "./init.js";
+import { buildReport, renderReport, writeJsonConfig, writeTomlSection, type HarnessId } from "./init.js";
+import { installSkill } from "./skill.js";
 import type { EngineId } from "./types.js";
 import { disposeBrowser } from "./driver/session.js";
 import { SERVER_NAME, VERSION } from "./version.js";
@@ -76,23 +77,49 @@ async function main(): Promise<void> {
     process.stdout.write(renderReport(report) + NL);
 
     if (flag("--write")) {
-      const results = [];
+      const force = flag("--force");
+      const show = (p: string): string => p.replaceAll("\\", "/");
+      const lines: string[] = [];
+      let failed = 0;
+
       for (const instruction of report.instructions) {
-        if (!instruction.writable || instruction.configured) continue;
-        const shape = instruction.id === "vscode" ? ("servers" as const) : ("mcpServers" as const);
-        results.push(writeJsonConfig(instruction.writable, shape, report.entryPath));
+        const target = instruction.write;
+        if (!target || instruction.configured) continue;
+        const result =
+          target.kind === "json" ? writeJsonConfig(target, report.entry) : writeTomlSection(target, report.entry);
+        if (!result.written && result.reason && !result.reason.startsWith("already registered")) failed += 1;
+        lines.push(
+          "  " +
+            (result.written ? "written " : "skipped ") +
+            show(result.file) +
+            (result.reason ? "  (" + result.reason + ")" : "") +
+            (result.backup ? "  backup: " + show(result.backup) : ""),
+        );
       }
-      const lines = results.length
-        ? results.map(
-            (r) =>
-              "  " + (r.written ? "written" : "skipped") + "  " + r.file +
-              (r.reason ? "  (" + r.reason + ")" : "") +
-              (r.backup ? "  backup: " + r.backup : ""),
-          )
-        : ["  nothing to write: no writable config selected (or all already configured)"];
-      process.stdout.write(NL + "writes:" + NL + lines.join(NL) + NL);
+
+      if (!flag("--no-skill")) {
+        for (const skill of report.skills) {
+          const result = installSkill(report.skillPath, skill, { force });
+          if (result.action === "failed") failed += 1;
+          lines.push(
+            "  " +
+              result.action.padEnd(9) +
+              " " +
+              show(result.target.dir) +
+              (result.reason ? "  (" + result.reason + ")" : "") +
+              (result.backup ? "  backup: " + show(result.backup) : ""),
+          );
+        }
+      }
+
+      const summary = lines.length
+        ? lines
+        : ["  nothing to write: no writable target selected (or all already configured and the skill is current)"];
+      process.stdout.write(NL + "writes:" + NL + summary.join(NL) + NL);
+      process.exit(failed ? 1 : 0);
     }
 
+    process.stdout.write("Nothing was written. Re-run with --write to edit the configs and install the skill." + NL);
     process.exit(0);
   }
 

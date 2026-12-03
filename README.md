@@ -28,7 +28,8 @@ com evidência numérica e uma pergunta. A pergunta é o produto: é o que forç
 ```bash
 npm i -g visual-audit-mcp
 npx visual-audit-mcp --doctor        # browser, config, rede
-npx visual-audit-mcp --init          # configura OpenCode, Claude Code, Cursor, Codex, VS Code
+npx visual-audit-mcp --init          # imprime a config para OpenCode, Claude Code, Cursor, Codex, VS Code
+npx visual-audit-mcp --init --write  # grava os arquivos seguros e instala a skill do agente
 ```
 
 Detalhes — browsers, escopo, config, código-fonte — em

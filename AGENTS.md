@@ -22,6 +22,10 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
 
 - `src/probes/inpage.ts` — **deve ser auto-contida.** É serializada por `page.evaluate`. Nada de
   import de runtime, closure ou referência ao escopo do módulo. Só tipos (apagados no build).
+- `src/init.ts` — config por harness. Padrão é imprimir; `--write` só toca JSON estrito ou TOML
+  append-only. Não chame o CLI do harness daqui.
+- `src/skill.ts` — instalador da skill. O manifesto `.visual-audit-install.json` (versão + hash)
+  decide se a cópia é nossa e se pode ser atualizada; nunca sobrescreva sem ele.
 - `src/triage.ts` — a única camada que "julga": igualdade de observação e ordem.
 - `src/suppress.ts` — atributos no DOM são a fonte da verdade; o sidecar é exceção; o cache é descartável.
 - `plugins/strip-visual-ok.cjs` — em dev renomeia, em prod remove. Nunca inverta isso.
@@ -72,6 +76,9 @@ npm run smoke     # só o end-to-end (fixtures reais, browser real)
   rota atrás de login sem `storageState`. Não transforme isso num crawler genérico.
 - Texto que estoura a própria caixa **não** aparece nas regras baseadas em box: os retângulos dos
   irmãos não se cruzam. É por isso que `text-spills-outside-box` usa `Range.getBoundingClientRect()`.
+- **Skill instalada tem manifesto** (`.visual-audit-install.json`, versão + hash). Se o hash do alvo
+  não bater com o manifesto, a cópia foi editada: pule e avise. `--force` é a única saída, e ele
+  deixa `<skill>.bak` antes de substituir.
 
 ## Ao alterar uma regra
 

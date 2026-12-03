@@ -35,7 +35,8 @@ src/
   crawl.ts              descoberta de rotas + auditoria paralela + agregação
   apply.ts              testa um fix no browser, sem escrever em disco
   inspect.ts            cascata (CDP no Chromium, CSSOM nos demais)
-  init.ts               configuração por harness
+  init.ts               configuração por harness (print, JSON estrito, TOML append-only)
+  skill.ts              instalação da skill + manifesto de versão/hash
   suppress.ts           atributos, sidecar, cache, lint
   report.ts             crops sob demanda
   recheck.ts            loop de verificação pós-correção
@@ -49,7 +50,7 @@ plugins/
   strip-visual-ok.cjs   plugin Babel (dev renomeia, prod remove)
 scripts/
   test-strip.mjs        prova das duas barreiras de produção
-  test-init.mjs         prova do --init e do merge de config
+  test-init.mjs         prova do --init, entry, merge de config e instalação da skill
 fixtures/               páginas com bugs plantados
 ```
 

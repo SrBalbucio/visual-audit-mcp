@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+- **`--init --write` edita a config do harness direto**, sem subprocesso. JSON estrito ganha merge
+  nativo (OpenCode `mcp.servers`, Claude `.mcp.json`, Cursor, VS Code `servers`); Codex ganha
+  append-only em `~/.codex/config.toml`. Com `.bak` quando o arquivo já existia, recusa JSONC e nó
+  intermediário que não seja objeto, e não duplica servidor já registrado.
+- **A skill é instalada junto.** `--init --write` copia `skills/visual-audit/` para os roots de
+  OpenCode, Claude, Cursor, Codex e VS Code. Um manifesto `.visual-audit-install.json` (versão +
+  hash) evita sobrescrever edição local; `--force` substitui e deixa `<skill>.bak`; `--no-skill`
+  limita a config.
+- **Entry durável sob `npx`/`pnpx`.** Em vez de gravar o caminho do cache temporário, o `--write`
+  registra `npx -y visual-audit-mcp@<versão>`; instalação durável continua com `node <caminho>`.
+- `--global` passa a valer também para a skill.
+
 ## 1.1.3
 
 - `bin` sem o prefixo `./`, que o npm normalizava a cada publish com um aviso enganoso

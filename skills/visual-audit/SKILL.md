@@ -172,6 +172,15 @@ anything else.
 
 ## Install
 
-Copy this directory to a skills root the agent reads, e.g. `.claude/skills/visual-audit/SKILL.md`,
-`.agents/skills/visual-audit/SKILL.md`, or `~/.claude/skills/visual-audit/SKILL.md`. The MCP server
-itself is registered separately (`node .../visual-audit-mcp/dist/index.js` over stdio).
+The MCP server and this skill are registered separately. The setup command does both:
+
+```bash
+npx visual-audit-mcp --init --write
+```
+
+It merges the server config for every harness it can edit safely and copies this directory to the
+matching skills root (`.opencode/skills`, `.claude/skills`, `.cursor/skills`, `.agents/skills`,
+`.github/skills`, or the global equivalents with `--global`). An installed copy carries a
+`.visual-audit-install.json` manifest; if you edit it, later runs skip it instead of overwriting —
+use `--force` only when you mean to replace your edits (a `.bak` is kept). `--no-skill` installs
+only the config.
