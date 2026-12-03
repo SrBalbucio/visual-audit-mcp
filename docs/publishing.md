@@ -88,3 +88,19 @@ Compare com o formulário campo a campo. Se o `environment` aqui é `None` e voc
 algum nome lá, é essa a diferença.
 
 Alternativa ao formulário: `npm trust github <pacote> --file publish.yml --repo owner/repo`.
+
+### O pacote não aparece imediatamente
+
+Depois de um publish bem-sucedido, o npmjs pode responder:
+
+```
+npm notice Your package is being processed and may take a few minutes to become available.
+```
+
+É a verificação do registry, não uma falha. Durante essa janela:
+
+- `https://registry.npmjs.org/<pacote>/<versão>` costuma responder antes;
+- o packument e as `dist-tags` (logo, `npm i <pacote>@latest`) atrasam mais.
+
+Confira a versão pelo endpoint específico antes de concluir que o publish falhou. Já aconteceu
+de parecer que o release não saiu quando ele só estava em processamento.
