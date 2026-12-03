@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.3
+
+- `bin` sem o prefixo `./`, que o npm normalizava a cada publish com um aviso enganoso
+  ("script name ... was invalid and removed") — o binário sempre funcionou.
+- `./package.json` exposto em `exports`, para ferramentas que leem o manifest do pacote.
+
 ## 1.1.2
 
 Sem mudança de comportamento: esta versão existe para validar a publicação pelo pipeline.

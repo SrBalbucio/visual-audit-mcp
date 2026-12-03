@@ -112,8 +112,12 @@ jobs:
             -H "Authorization: Bearer ${id_token}")" || true
 
           echo "exchange status: $code"
-          echo "exchange body: $(head -c 400 /tmp/exchange.json 2>/dev/null)"
+          if [ "$code" = "200" ] || [ "$code" = "201" ]; then
+            echo "::notice::trusted publisher accepted this workflow identity"
+            exit 0
+          fi
 
+          echo "exchange body: $(head -c 400 /tmp/exchange.json 2>/dev/null)"
           echo "--- identity this workflow presents (compare these with the npmjs form) ---"
           python3 - "$id_token" <<'PY'
           import sys, json, base64
@@ -143,7 +147,7 @@ jobs:
             echo "::notice::visual-audit-mcp@${version} is already on the public registry"
             exit 0
           fi
-          npm publish --registry https://registry.npmjs.org --access public --loglevel verbose
+          npm publish --registry https://registry.npmjs.org --access public
 
       - name: Publish to the internal registry
         if: ${{ inputs.dry_run != true }}
