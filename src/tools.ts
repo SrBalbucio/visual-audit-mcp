@@ -542,7 +542,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
             z.object({
               selector: z.string().describe("CSS selector. Reuse a finding's selector."),
               declarations: z
-                .record(z.string())
+                .record(z.string(), z.string())
                 .describe('CSS declarations, e.g. {"width": "auto", "overflow": "visible"}.'),
             }),
           )

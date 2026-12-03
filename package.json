@@ -1,6 +1,6 @@
 {
   "name": "visual-audit-mcp",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "MCP server that enumerates suspicious visual conditions in HTML/CSS/JS/React pages and hands them to the model for judgement. It never decides what is a bug.",
   "type": "module",
   "license": "MIT",
@@ -44,7 +44,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
     "playwright-core": "^1.49.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@babel/core": "^8.1.4",

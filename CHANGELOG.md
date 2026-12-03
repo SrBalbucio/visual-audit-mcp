@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- **Zod 4.6.7, por causa de CVE-2023-54404 / GHSA-mrhx-c7xc-m3w5.** O Zod 3 acumulava um erro por
+  elemento ao validar arrays grandes sem limite, o que permitia exaustão de memória. O upgrade exige
+  `z.record(z.string(), z.string())` no schema de `visual_apply`; a API pública não muda.
+
 ## 1.2.0
 
 - **`--init --write` edita a config do harness direto**, sem subprocesso. JSON estrito ganha merge
