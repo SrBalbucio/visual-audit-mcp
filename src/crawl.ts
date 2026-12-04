@@ -56,6 +56,9 @@ export interface CrawlCluster {
   severity: string;
   sampleId: string;
   sampleRoute: string;
+  /** Element identity of the sample, so the cluster is actionable without a describe. */
+  sampleSelector: string;
+  sampleText: string | null;
   question: string;
 }
 
@@ -316,6 +319,8 @@ export async function crawl(
     severity: string;
     sampleId: string;
     sampleRoute: string;
+    sampleSelector: string;
+    sampleText: string | null;
     question: string;
   }
   const clusters = new Map<string, Cluster>();
@@ -333,6 +338,8 @@ export async function crawl(
         severity: finding.severity,
         sampleId: finding.id,
         sampleRoute: route,
+        sampleSelector: finding.element.selector,
+        sampleText: finding.element.text,
         question: finding.question,
       };
       clusters.set(key, cluster);
@@ -354,6 +361,8 @@ export async function crawl(
       severity: c.severity,
       sampleId: c.sampleId,
       sampleRoute: c.sampleRoute,
+      sampleSelector: c.sampleSelector,
+      sampleText: c.sampleText,
       question: c.question,
     }))
     .sort((a, b) => {

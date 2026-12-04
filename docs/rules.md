@@ -7,13 +7,13 @@ Lembre: um finding é **observação**, não veredito.
 
 | Regra | Severidade típica | Detecta |
 |---|---|---|
-| `text-same-as-background` | critical | Contraste ≤ 1.05 (texto literalmente sumido) |
-| `low-contrast` | major / minor | Abaixo do WCAG para o tamanho/bold |
-| `invisible-text` | critical | `color` com alfa ~0, `opacity` ~0, `font-size` ~0 |
+| `text-same-as-background` | critical | Contraste ≤ 1.05 (texto literalmente sumido); ícones de ligadura ficam em `low-contrast` 3:1 |
+| `low-contrast` | major / minor | Abaixo do WCAG para o tamanho/bold (ícones usam 3:1) |
+| `invisible-text` | critical | `color` com alfa ~0 |
 | `zero-size-with-content` | critical | Conteúdo em caixa de 0×N ou N×0 |
 | `overflow-clipped` | major | `overflow:hidden` cortando conteúdo maior |
 | `overlap-static-siblings` | major | Irmãos em fluxo normal (`position:static`) sobrepostos |
-| `interactive-occluded` | critical | `elementFromPoint` acerta outro elemento sobre um controle |
+| `interactive-occluded` | critical / info | `elementFromPoint` acerta outro elemento; se o cobridor está sob um ancestral `fixed`/`sticky`, vira `overlayByDesign` (info) |
 | `element-offscreen` | major | Elemento inteiramente fora da viewport, fora de scroller |
 | `document-horizontal-overflow` | major | Rolagem horizontal, com os culpados |
 | `text-truncated` | info | Ellipsis / line-clamp escondendo texto |
@@ -23,6 +23,12 @@ Lembre: um finding é **observação**, não veredito.
 | `fill-available-indefinite-height` | major | `height:-webkit-fill-available` sem ancestral definido virou tamanho de viewport (bug de WebKit) |
 | `tiny-hit-target` | info | Alvo de toque < 24×24 (WCAG 2.5.8) |
 | `visually-hidden-pattern` | info | Padrão `.sr-only` detectado (para não confundir com bug) |
+
+Texto não pintado — `.sr-only`, caixa degenerada, `visibility:hidden` ou opacidade efetiva 0 — fica
+fora do cálculo de contraste. Quando a caixa é degenerada, a geometria continua sendo reportada por
+`zero-size-with-content` ou `visually-hidden-pattern`. Fundos translúcidos são compostos sobre o
+ancestral real, e espaços de cor modernos (`oklch`, `display-p3`, `color-mix`) são normalizados pelo
+próprio engine antes da medição.
 
 Modo `fast` (default): 1 passe, só regras acima de `info`, até 6 viewports.
 Modo `deep`: `passes` completos, regras `info`, até `maxViewports`.

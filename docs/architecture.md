@@ -33,7 +33,8 @@ src/
   triage.ts             redução mecânica (a única coisa que o servidor julga)
   compare.ts            diff entre engines, classificação root/propagated/ruído
   crawl.ts              descoberta de rotas + auditoria paralela + agregação
-  apply.ts              testa um fix no browser, sem escrever em disco
+  apply.ts              testa um fix no browser, sem escrever nos arquivos-fonte
+  sessions.ts           persistência local de sessões (describe/recheck/apply entre processos)
   inspect.ts            cascata (CDP no Chromium, CSSOM nos demais)
   init.ts               configuração por harness (print, JSON estrito, TOML append-only)
   skill.ts              instalação da skill + manifesto de versão/hash

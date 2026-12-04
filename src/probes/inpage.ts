@@ -65,41 +65,87 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   interface RGBA { r: number; g: number; b: number; a: number }
 
+  // Colours repeat constantly across a page, and the canvas fallback is the
+  // only expensive path, so both are cached per string.
+  const colorCache = new Map<string, RGBA | null>();
+  let colorProbe: CanvasRenderingContext2D | null = null;
+
+  const parseColorFallback = (value: string): RGBA | null => {
+    // The engine already knows how to turn any CSS colour it supports
+    // (oklch, display-p3, color-mix, ...) into sRGB. Paint one pixel and read
+    // it back instead of reimplementing every colour space here.
+    try {
+      if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && !CSS.supports("color", value)) {
+        return null;
+      }
+      if (!colorProbe) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1;
+        canvas.height = 1;
+        colorProbe = canvas.getContext("2d", { willReadFrequently: true });
+        if (!colorProbe) return null;
+      }
+      colorProbe.clearRect(0, 0, 1, 1);
+      colorProbe.fillStyle = value;
+      colorProbe.fillRect(0, 0, 1, 1);
+      const data = colorProbe.getImageData(0, 0, 1, 1).data;
+      return {
+        r: data[0],
+        g: data[1],
+        b: data[2],
+        a: Math.round((data[3] / 255) * 1000) / 1000,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const parseColor = (input: string | null | undefined): RGBA | null => {
     if (!input) return null;
     const s = String(input).trim().toLowerCase();
-    if (s === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
-    const m = s.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.%]+))?\s*\)$/);
-    if (m) {
-      const a = m[4] === undefined ? 1 : (m[4].endsWith("%") ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
-      return { r: +m[1], g: +m[2], b: +m[3], a };
-    }
-    const c = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
-    if (c) {
-      return {
-        r: Math.round(parseFloat(c[1]) * 255),
-        g: Math.round(parseFloat(c[2]) * 255),
-        b: Math.round(parseFloat(c[3]) * 255),
-        a: c[4] === undefined ? 1 : parseFloat(c[4]),
-      };
-    }
-    const hex = s.match(/^#([0-9a-f]{3,8})$/);
-    if (hex) {
-      const h = hex[1];
-      const expand = (x: string): number => parseInt(x.length === 1 ? x + x : x, 16);
-      if (h.length === 3 || h.length === 4) {
-        return { r: expand(h[0]), g: expand(h[1]), b: expand(h[2]), a: h.length === 4 ? expand(h[3]) / 255 : 1 };
+    const cached = colorCache.get(s);
+    if (cached !== undefined) return cached;
+
+    let parsed: RGBA | null = null;
+    if (s === "transparent") {
+      parsed = { r: 0, g: 0, b: 0, a: 0 };
+    } else {
+      const m = s.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.%]+))?\s*\)$/);
+      if (m) {
+        const a = m[4] === undefined ? 1 : (m[4].endsWith("%") ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+        parsed = { r: +m[1], g: +m[2], b: +m[3], a };
+      } else {
+        const c = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+        if (c) {
+          parsed = {
+            r: Math.round(parseFloat(c[1]) * 255),
+            g: Math.round(parseFloat(c[2]) * 255),
+            b: Math.round(parseFloat(c[3]) * 255),
+            a: c[4] === undefined ? 1 : parseFloat(c[4]),
+          };
+        } else {
+          const hex = s.match(/^#([0-9a-f]{3,8})$/);
+          if (hex) {
+            const h = hex[1];
+            const expand = (x: string): number => parseInt(x.length === 1 ? x + x : x, 16);
+            if (h.length === 3 || h.length === 4) {
+              parsed = { r: expand(h[0]), g: expand(h[1]), b: expand(h[2]), a: h.length === 4 ? expand(h[3]) / 255 : 1 };
+            } else if (h.length === 6 || h.length === 8) {
+              parsed = {
+                r: parseInt(h.slice(0, 2), 16),
+                g: parseInt(h.slice(2, 4), 16),
+                b: parseInt(h.slice(4, 6), 16),
+                a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+              };
+            }
+          }
+        }
       }
-      if (h.length === 6 || h.length === 8) {
-        return {
-          r: parseInt(h.slice(0, 2), 16),
-          g: parseInt(h.slice(2, 4), 16),
-          b: parseInt(h.slice(4, 6), 16),
-          a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
-        };
-      }
     }
-    return null;
+
+    if (!parsed) parsed = parseColorFallback(s);
+    colorCache.set(s, parsed);
+    return parsed;
   };
 
   const channel = (v: number): number => {
@@ -353,28 +399,80 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     return true;
   };
 
+  /**
+   * Visible and actually painted. `display: none` is handled by `displayed`;
+   * this adds `visibility` and the effective opacity of the ancestor chain.
+   * Text that is not painted cannot be a contrast defect, only a geometry one.
+   */
+  const painted = (el: Element): boolean => {
+    // `visibility` inherits, so the computed value already reflects an
+    // ancestor's `hidden` — including a descendant that deliberately sets
+    // `visibility: visible` back. Do not walk it.
+    const own = styleOf(el);
+    if (own.visibility === "hidden" || own.visibility === "collapse") return false;
+
+    // `opacity` is multiplicative and an ancestor at 0 hides the whole subtree.
+    let cur: Element | null = el;
+    let depth = 0;
+    while (cur && depth < 40) {
+      const s = styleOf(cur);
+      const opacity = parseFloat(s.opacity);
+      if (!Number.isNaN(opacity) && opacity <= 0.01) return false;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return true;
+  };
+
   const effectiveBackground = (
     el: Element,
   ): { color: RGBA | null; complex: boolean; fromSelector: string } => {
     let cur: Element | null = el;
     let depth = 0;
     let complex = false;
+    let fromSelector = "#canvas";
+    let base: RGBA | null = null;
+    // Nearest-to-farthest background layers. A translucent layer must be
+    // composited over what is actually behind it, not over white: an 8% white
+    // veil on a dark card is still a dark background.
+    const layers: RGBA[] = [];
+
     while (cur && depth < 40) {
       const s = styleOf(cur);
       if (s.backgroundImage && s.backgroundImage !== "none") complex = true;
       if (cur.tagName === "IMG" || cur.tagName === "VIDEO" || cur.tagName === "CANVAS") complex = true;
       const bg = parseColor(s.backgroundColor);
       if (bg && bg.a > 0.02) {
-        return { color: composite(bg, { r: 255, g: 255, b: 255, a: 1 }), complex, fromSelector: selectorOf(cur) };
+        if (layers.length === 0) fromSelector = selectorOf(cur);
+        layers.push(bg);
+        if (bg.a >= 0.99) {
+          base = bg;
+          break;
+        }
+      } else if (!bg && s.backgroundColor && s.backgroundColor !== "transparent") {
+        // An unparseable colour is not "no colour": we cannot know what is
+        // painted, so the estimate must not claim certainty.
+        complex = true;
       }
       cur = cur.parentElement;
       depth++;
     }
-    const rootBg = parseColor(styleOf(document.documentElement).backgroundColor);
-    if (rootBg && rootBg.a > 0.02) {
-      return { color: rootBg, complex, fromSelector: "html" };
+
+    let color: RGBA;
+    if (base) {
+      color = base;
+    } else {
+      const rootBg = parseColor(styleOf(document.documentElement).backgroundColor);
+      color = rootBg && rootBg.a >= 0.99 ? rootBg : { r: 255, g: 255, b: 255, a: 1 };
+      if (layers.length === 0 && rootBg && rootBg.a > 0.02) fromSelector = "html";
     }
-    return { color: { r: 255, g: 255, b: 255, a: 1 }, complex, fromSelector: "#canvas" };
+
+    // Composite from the furthest layer up to the element. An opaque bottom
+    // layer composites to itself, so the loop stays uniform.
+    for (let i = layers.length - 1; i >= 0; i--) {
+      color = composite(layers[i], color);
+    }
+    return { color, complex, fromSelector };
   };
 
   // ---------- emit ----------
@@ -433,6 +531,11 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     const text = ownText(el);
     if (!text) continue;
     if (!displayed(el)) continue;
+    const box = rectOf(el);
+    // sr-only, clipped labels and collapsed boxes are not rendered text; the
+    // zero-size rule reports that geometry. Measuring their contrast is noise.
+    if (box.width < 2 || box.height < 2) continue;
+    if (!painted(el)) continue;
     const s = styleOf(el);
     const fg = parseColor(s.color);
     if (!fg) continue;
@@ -466,7 +569,9 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     const fgOverBg = fg.a < 1 ? composite(fg, bg.color) : fg;
     const ratio = Math.round(contrast(fgOverBg, bg.color) * 100) / 100;
 
-    if (!bg.complex && ratio <= 1.05) {
+    // An icon ligature that matches the background is a low-contrast UI
+    // component, not disappearing text: let the branch below judge it at 3:1.
+    if (!isIcon && !bg.complex && ratio <= 1.05) {
       emit(
         "text-same-as-background",
         "critical",
@@ -759,12 +864,35 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     const covererStyle = styleOf(hit);
     const covererPosition = covererStyle.position;
 
+    // elementFromPoint returns the innermost element at the point. A fixed
+    // action bar usually has a child on top, so the hit's own `position` is
+    // static even though the thing blocking the control is the fixed bar.
+    // Walk up to the positioned root that actually creates the overlay.
+    let overlayRoot: Element | null = null;
+    let overlayRootPosition: string | null = null;
+    let cursor: Element | null = hit;
+    let up = 0;
+    while (cursor && up < 20) {
+      // If the fixed/sticky ancestor also contains the control, this is an
+      // overlap inside the same container, not an external bar covering the
+      // page. Keep it critical.
+      if (cursor !== hit && cursor.contains(el)) break;
+      const p = styleOf(cursor).position;
+      if (p === "fixed" || p === "sticky") {
+        overlayRoot = cursor;
+        overlayRootPosition = p;
+        break;
+      }
+      if (cursor === document.body || cursor === document.documentElement) break;
+      cursor = cursor.parentElement;
+      up++;
+    }
+    const overlayByDesign = overlayRoot !== null;
+
     // A fixed/sticky bar covering content is how mobile action bars work: the
     // page reserves bottom padding and the user scrolls the control clear. That
     // is not the same as an element permanently buried under normal-flow
     // content, so it must not carry the same severity.
-    const overlayByDesign = covererPosition === "fixed" || covererPosition === "sticky";
-
     emit(
       "interactive-occluded",
       overlayByDesign ? "info" : "critical",
@@ -774,11 +902,13 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
         coverer: toRef(hit),
         covererPosition,
         covererZIndex: covererStyle.zIndex,
+        overlayRoot: overlayRoot ? toRef(overlayRoot) : null,
+        overlayRootPosition,
         overlayByDesign,
         bbox: b,
       },
       overlayByDesign
-        ? `Um elemento ${covererPosition} cobre este controle na posição atual. Verifique se ele pode ser rolado para fora da barra; se não puder, é um bug.`
+        ? `Um elemento ${overlayRootPosition} cobre este controle na posição atual. Verifique se ele pode ser rolado para fora da barra; se não puder, é um bug.`
         : "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
     );
   }

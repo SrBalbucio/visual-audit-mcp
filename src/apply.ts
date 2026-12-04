@@ -239,7 +239,7 @@ export async function applyFix(
     inert.length > 0
       ? `WARNING: ${inert.length} declaration(s) had no effect, so a "fixed" verdict may be misleading: ${inert.slice(0, 3).join("; ")}.`
       : "",
-    "This changed one throwaway page. Nothing was written to disk.",
+    "This changed one throwaway page. No source file was written.",
   ]
     .filter(Boolean)
     .join(" ");

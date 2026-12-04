@@ -10,12 +10,15 @@ import { applyFix } from "./apply.js";
 import { captureCrops } from "./report.js";
 import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
+import { latestSessionFromDisk, loadSession, saveSession, MAX_SESSIONS } from "./sessions.js";
 import { runDoctor } from "./doctor.js";
 
 export interface ServerState {
   cfg: Config;
   configSource: string | null;
   sessions: Map<string, AuditResult>;
+  /** Most recent session CREATED in this process, not merely viewed. */
+  lastSessionId?: string | null;
 }
 
 type Content =
@@ -31,10 +34,8 @@ function fail(error: unknown): { content: Content[]; isError: true } {
   return { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
 }
 
-const MAX_SESSIONS = 40;
-
 /** Keep a bounded set of audits so visual_describe/recheck can address them. */
-function remember(state: ServerState, audit: AuditResult): void {
+function cacheSession(state: ServerState, audit: AuditResult): void {
   state.sessions.set(audit.sessionId, audit);
   while (state.sessions.size > MAX_SESSIONS) {
     const oldest = state.sessions.keys().next().value as string | undefined;
@@ -43,19 +44,43 @@ function remember(state: ServerState, audit: AuditResult): void {
   }
 }
 
-function latestSession(state: ServerState, sessionId?: string): AuditResult {
+export function remember(state: ServerState, audit: AuditResult): void {
+  cacheSession(state, audit);
+  state.lastSessionId = audit.sessionId;
+  // Persist so a restarted server (or a host that spawns one process per call)
+  // can still describe/recheck/apply against this session.
+  saveSession(state.cfg, audit);
+}
+
+export function latestSession(state: ServerState, sessionId?: string): AuditResult {
   if (sessionId) {
-    const found = state.sessions.get(sessionId);
+    const found = state.sessions.get(sessionId) ?? loadSession(state.cfg, sessionId);
     if (!found) throw new Error(`Unknown session "${sessionId}". Run visual_audit first.`);
+    cacheSession(state, found);
     return found;
   }
+
+  // Only `remember` advances this. Viewing an old session through
+  // visual_describe must not make it the default for the next call.
+  if (state.lastSessionId) {
+    const found = state.sessions.get(state.lastSessionId);
+    if (found) return found;
+  }
+
+  const fromDisk = latestSessionFromDisk(state.cfg);
+  if (fromDisk) {
+    cacheSession(state, fromDisk);
+    return fromDisk;
+  }
+
   const values = Array.from(state.sessions.values());
-  if (values.length === 0) throw new Error("No audit session in memory. Run visual_audit first.");
-  return values[values.length - 1];
+  if (values.length > 0) return values[values.length - 1];
+
+  throw new Error("No audit session in memory. Run visual_audit first.");
 }
 
 /** Compact index: what the model sees before paying for any image. */
-function toIndex(result: AuditResult): unknown {
+export function toIndex(result: AuditResult): unknown {
   return {
     sessionId: result.sessionId,
     url: result.url,
@@ -87,11 +112,37 @@ function toIndex(result: AuditResult): unknown {
       bbox: f.bbox,
       cluster: f.cluster,
       suppression: f.suppression,
+      evidenceBrief: evidenceBrief(f),
       question: f.question,
     })),
     next:
       "These are OBSERVATIONS, not verdicts. Call visual_describe with the ids worth looking at, " +
       "then decide for each one whether it is a bug, intended, or noise. Suppress what is intended.",
+  };
+}
+
+/**
+ * The few evidence fields that change the triage decision, promoted to the
+ * index. Everything else stays behind visual_describe so the index remains
+ * cheap. This is presentation only: it does not judge intent.
+ */
+function evidenceBrief(f: Finding): Record<string, unknown> | undefined {
+  if (f.rule !== "interactive-occluded") return undefined;
+  const refBrief = (value: unknown): Record<string, unknown> | null => {
+    const ref = value as { selector?: string; tag?: string; classes?: string[] } | null | undefined;
+    if (!ref) return null;
+    return {
+      selector: ref.selector ?? null,
+      tag: ref.tag ?? null,
+      classes: Array.isArray(ref.classes) ? ref.classes : [],
+    };
+  };
+  return {
+    overlayByDesign: f.evidence.overlayByDesign === true,
+    coverer: refBrief(f.evidence.coverer),
+    covererPosition: f.evidence.covererPosition ?? null,
+    overlayRoot: refBrief(f.evidence.overlayRoot),
+    overlayRootPosition: f.evidence.overlayRootPosition ?? null,
   };
 }
 
@@ -530,7 +581,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
         "target observation disappeared AND whether new observations appeared elsewhere (collateral). " +
         "It also captures the computed value before and after each declaration: an inline style can lose to an " +
         "!important rule, and a patch that applies but changes nothing would otherwise look like a fix. " +
-        "Nothing is written to disk — this validates the hypothesis, then you edit the real file.",
+        "No source file is written — this validates the hypothesis, then you edit the real file.",
       inputSchema: {
         sessionId: z.string().optional().describe("Session from visual_audit/crawl. Defaults to the most recent."),
         findingIds: z

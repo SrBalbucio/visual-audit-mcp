@@ -73,7 +73,7 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 | `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
 | `visual_compare` | Renderiza em dois engines (default chromium vs webkit) e reporta divergência de layout por elemento + findings que só existem em um deles. A mais cara: roda a auditoria duas vezes. |
 | `visual_crawl` | Descobre as rotas do próprio site (links, same-site, profundidade limitada), audita todas e **agrega defeitos entre rotas**. `dryRun:true` lista as rotas sem auditar. |
-| `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve em disco.** |
+| `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve nos seus arquivos-fonte.** |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |

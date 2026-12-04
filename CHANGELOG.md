@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Contraste sobre fundos modernos.** O fundo efetivo agora é composto pela cadeia real de
+  ancestrais, inclusive alfa, em vez de achatado sobre branco. Espaços de cor que o parser não
+  conhecia (`oklch`, `display-p3`, `color-mix`, `color(srgb … / a)`) são normalizados pelo próprio
+  engine via canvas. Isso elimina `text-same-as-background` falso em temas Tailwind v4 e em véus
+  translúcidos sobre cartões escuros.
+- **Contraste não mede texto não pintado.** `.sr-only`, caixa degenerada, `visibility:hidden` e
+  opacidade efetiva 0 saem do cálculo de contraste; a geometria continua sendo reportada pelas
+  regras próprias.
+- **Ligadura de ícone não é texto sumido.** `text-same-as-background` deixa de classificá-la como
+  critical; ela cai em `low-contrast` com `iconLike: true` (3:1). O `pseudo-i18n` também deixa de
+  inflar ligaduras de ícone.
+- **Oclusão por barra fixa classificada corretamente.** `interactive-occluded` sobe do elemento
+  atingido até o ancestral `fixed`/`sticky` que cria o overlay; o índice passa a trazer
+  `overlayByDesign`, `coverer` e `overlayRoot` sem exigir `visual_describe`.
+- **Crawl acionável sem abrir cada rota.** Clusters ganham `sampleSelector` e `sampleText`.
+- **Sessões persistem entre processos.** `visual_audit`/`visual_crawl` gravam a sessão em
+  `.visual-audit/sessions/` (as 64 mais recentes; estado local da máquina), e `visual_describe`,
+  `visual_recheck` e `visual_apply` recuperam do disco quando a memória do processo não tem a
+  sessão. `visual_apply` continua sem tocar nos arquivos-fonte.
+
 ## 1.2.1
 
 - **Zod 4.6.7, por causa de CVE-2023-54404 / GHSA-mrhx-c7xc-m3w5.** O Zod 3 acumulava um erro por

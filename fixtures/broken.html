@@ -73,6 +73,45 @@
         height: 24px;
         background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3C/svg%3E");
       }
+
+      /* 12. fundo translucido sobre cartao escuro: o texto continua legivel */
+      .dark-base { background: #101010; padding: 20px; }
+      .alpha-card { background: color(srgb 1 1 1 / 0.08); padding: 20px; }
+      .alpha-card p { color: #ffffff; margin: 0; }
+
+      /* 13. espacos de cor modernos: o fundo real e escuro, nao o body branco */
+      .oklch-card { background: oklch(0.25 0.02 250); padding: 20px; }
+      .oklch-card p { color: #ffffff; margin: 0; }
+      .p3-card { background: color(display-p3 0.1 0.1 0.1); padding: 20px; }
+      .p3-card p { color: #ffffff; margin: 0; }
+
+      /* 14. icone de ligadura: componente de UI (3:1), nao texto sumido */
+      .icon-ligature {
+        font-family: "Material Icons";
+        font-size: 24px;
+        color: #ffffff;
+        background: #ffffff;
+      }
+
+      /* 15. texto nao pintado: nao entra no calculo de contraste */
+      .hidden-contrast { visibility: hidden; color: #aaaaaa; }
+
+      /* 16. visibility: visible no filho vence o hidden do ancestral */
+      .hidden-parent { visibility: hidden; }
+      .visible-child { visibility: visible; color: #aaaaaa; }
+
+      /* 17. barra fixa cobrindo um controle: overlay por design (info) */
+      .fixed-under { position: absolute; top: 800px; left: 20px; }
+      .fixed-under-button { width: 200px; height: 60px; }
+      .fixed-bar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 140px;
+        background: #eeeeee;
+      }
+      .fixed-bar span { display: block; height: 100%; }
     </style>
   </head>
   <body>
@@ -108,7 +147,7 @@
 
     <section>
       <div class="cover-wrap">
-        <button type="button">Comprar agora</button>
+        <button type="button" class="ribbon-button">Comprar agora</button>
         <div class="ribbon" aria-hidden="true"></div>
       </div>
     </section>
@@ -129,7 +168,7 @@
       <div class="stretchy">Bloco largo que estoura no mobile</div>
     </section>
 
-    <span class="sr-only" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">
+    <span class="sr-only" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); color: #aaaaaa">
       conteudo apenas para leitor de tela
     </span>
 
@@ -140,5 +179,29 @@
     <section>
       <span class="icon-only"></span>
     </section>
+
+    <section class="dark-base">
+      <div class="alpha-card"><p>Texto branco sobre veu translucido</p></div>
+    </section>
+
+    <section class="oklch-card"><p>Texto branco em fundo oklch</p></section>
+    <section class="p3-card"><p>Texto branco em fundo display-p3</p></section>
+
+    <section>
+      <i class="icon-ligature">home</i>
+    </section>
+
+    <span class="hidden-contrast">texto escondido por visibility</span>
+
+    <section>
+      <div class="hidden-parent">
+        <p class="visible-child">texto visivel porque o filho sobrescreve o pai</p>
+      </div>
+    </section>
+
+    <section class="fixed-under">
+      <button type="button" class="fixed-under-button">Comprar com barra fixa</button>
+    </section>
+    <div class="fixed-bar"><span></span></div>
   </body>
 </html>

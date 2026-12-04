@@ -155,7 +155,9 @@ a defect.
 - `visual_crawl` follows links. A `pushState`-only SPA without `<a href>` needs `routes: [...]`.
 - Screenshots show the element at one viewport. If a finding is reported only at 375px, describe it
   at that width — the crop uses `atViewport`.
-- Nothing is written to disk by any of these tools. `visual_apply` mutates one throwaway page.
+- Nothing is written to your source files. `visual_apply` mutates one throwaway page. Session
+  bookkeeping lives under `.visual-audit/sessions/` (machine-local; keep `.visual-audit/` in your
+  `.gitignore`).
 
 ## Suppressions must never ship
 

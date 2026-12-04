@@ -19,7 +19,10 @@ import { inspectElement } from "../inspect.js";
 import { compareEngines } from "../compare.js";
 import { crawl } from "../crawl.js";
 import { applyFix } from "../apply.js";
-import { disposeBrowser } from "../driver/session.js";
+import { disposeBrowser, openPage } from "../driver/session.js";
+import { applyPseudoLocale } from "../probes/conditions.js";
+import { latestSession, remember, toIndex, type ServerState } from "../tools.js";
+import { sessionDir } from "../sessions.js";
 import type { Viewport } from "../types.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -92,6 +95,80 @@ async function main(): Promise<void> {
     assert.ok(rules.has("low-contrast"), "missing low-contrast");
   });
 
+  check("translucent and wide-gamut backgrounds use the real backdrop", () => {
+    const falsePositive = geometry.findings.filter(
+      (f) =>
+        f.rule === "text-same-as-background" &&
+        !f.element.classes.includes("invisible-text") &&
+        !f.element.classes.includes("important-white"),
+    );
+    assert.equal(
+      falsePositive.length,
+      0,
+      `unexpected text-same-as-background: ${falsePositive
+        .map((f) => `${f.element.selector} bg=${String(f.evidence.background)}`)
+        .join(", ")}`,
+    );
+  });
+
+  check("contrast ignores visually hidden and unpainted text", () => {
+    const noisy = geometry.findings.filter(
+      (f) =>
+        f.rule === "low-contrast" &&
+        (f.element.classes.includes("sr-only") || f.element.classes.includes("hidden-contrast")),
+    );
+    assert.equal(noisy.length, 0, `reported: ${noisy.map((f) => f.element.selector).join(", ")}`);
+  });
+
+  check("visibility: visible in a child wins over a hidden ancestor", () => {
+    const visible = geometry.findings.find((f) => f.element.classes.includes("visible-child"));
+    assert.ok(visible, "visible child of a hidden parent was skipped");
+    assert.equal(visible?.rule, "low-contrast", `rule = ${visible?.rule}`);
+  });
+
+  check("icon ligatures are judged as UI components, not disappearing text", () => {
+    const icon = geometry.findings.find((f) => f.element.classes.includes("icon-ligature"));
+    assert.ok(icon, "the icon ligature was not reported at all");
+    assert.equal(icon?.rule, "low-contrast", `rule = ${icon?.rule}`);
+    assert.equal(icon?.evidence.iconLike, true, "iconLike missing");
+    assert.notEqual(icon?.severity, "critical", `severity = ${icon?.severity}`);
+  });
+
+  const occlusion = await runAudit(config, {
+    url: broken,
+    mode: "deep",
+    rules: ["interactive-occluded"],
+    viewports: [vp(1024)],
+    conditions: ["default"],
+  });
+  const overlay = occlusion.findings.find((f) => f.element.classes.includes("fixed-under-button"));
+  const internal = occlusion.findings.find((f) => f.element.classes.includes("ribbon-button"));
+
+  check("a fixed/sticky ancestor of the coverer is classified as an overlay", () => {
+    assert.ok(overlay, `got: ${occlusion.findings.map((f) => f.element.selector).join(", ") || "nothing"}`);
+    assert.equal(overlay?.evidence.overlayByDesign, true);
+    assert.equal(overlay?.severity, "info");
+    const root = overlay?.evidence.overlayRoot as { selector?: string; classes?: string[] } | null;
+    assert.ok(root?.classes?.includes("fixed-bar"), `overlayRoot = ${JSON.stringify(root)}`);
+  });
+
+  check("an absolute coverer inside the same container stays critical", () => {
+    assert.ok(internal, "the ribbon case disappeared");
+    assert.equal(internal?.evidence.overlayByDesign, false);
+    assert.equal(internal?.severity, "critical");
+  });
+
+  const occludedIndex = toIndex(occlusion) as { findings: Array<Record<string, unknown>> };
+  const indexedOverlay = occludedIndex.findings.find((f) => f.id === overlay?.id);
+  check("the index exposes overlayByDesign and the coverer", () => {
+    const brief = indexedOverlay?.evidenceBrief as Record<string, unknown> | undefined;
+    assert.equal(brief?.overlayByDesign, true);
+    const root = brief?.overlayRoot as { classes?: string[] } | null;
+    assert.ok(root?.classes?.includes("fixed-bar"), `overlayRoot = ${JSON.stringify(root)}`);
+    const coverer = brief?.coverer as { selector?: string } | null;
+    assert.ok(coverer?.selector, "coverer selector missing");
+  });
+
   check("every finding carries a question for the model", () => {
     for (const f of geometry.findings) {
       assert.ok(f.question && f.question.length > 20, `finding ${f.id} (${f.rule}) has no question`);
@@ -120,6 +197,43 @@ async function main(): Promise<void> {
 
   check("suppressed observations are counted, not silently dropped", () => {
     assert.ok(geometry.stats.suppressed > 0, `stats.suppressed = ${geometry.stats.suppressed}`);
+  });
+
+  // ------------------------------------------------------- session persistence
+  const persisted = await runAudit(config, {
+    url: broken,
+    mode: "fast",
+    viewports: [vp(1024)],
+    rules: ["text-same-as-background"],
+  });
+  const persistState: ServerState = { cfg: config, configSource: null, sessions: new Map() };
+  remember(persistState, persisted);
+  persistState.sessions.clear();
+
+  check("a session survives the process that produced it", () => {
+    const loaded = latestSession(persistState);
+    assert.equal(loaded.sessionId, persisted.sessionId);
+    assert.equal(loaded.findings.length, persisted.findings.length);
+  });
+
+  persistState.sessions.clear();
+  check("an explicit session id also resolves from disk", () => {
+    assert.equal(latestSession(persistState, persisted.sessionId).sessionId, persisted.sessionId);
+  });
+
+  persistState.sessions.clear();
+  check("a corrupt session file is ignored, not fatal", () => {
+    fs.writeFileSync(path.join(sessionDir(config), "s_deadbeefcafe.json"), "{not json", "utf8");
+    assert.equal(latestSession(persistState).sessionId, persisted.sessionId);
+  });
+
+  const newer = { ...persisted, sessionId: "s_0123456789ab" };
+  const viewState: ServerState = { cfg: config, configSource: null, sessions: new Map() };
+  remember(viewState, persisted);
+  remember(viewState, newer);
+  latestSession(viewState, persisted.sessionId);
+  check("viewing an old session does not make it the default", () => {
+    assert.equal(latestSession(viewState).sessionId, newer.sessionId);
   });
 
   // -------------------------------------------------------------- breakpoints
@@ -165,6 +279,30 @@ async function main(): Promise<void> {
     );
     assert.ok(spill, `got: ${localized.findings.map((f) => `${f.rule}/${f.condition}`).join(", ") || "nothing"}`);
   });
+
+  const iconPage = await openPage(config, { width: 1024, height: 900, dpr: 1, label: "i18n-icon" });
+  try {
+    await iconPage.page.setContent(
+      "<!doctype html><html><body>" +
+        "<span id=\"icon-font\" style=\"font-family:'Material Icons'\">home</span>" +
+        '<i id="icon-tag">menu</i>' +
+        '<span id="real-text" style="font-family:Arial">home</span>' +
+        "</body></html>",
+    );
+    await iconPage.page.evaluate(applyPseudoLocale, 0.4);
+    const after = await iconPage.page.evaluate(() => ({
+      iconFont: document.getElementById("icon-font")?.textContent ?? null,
+      iconTag: document.getElementById("icon-tag")?.textContent ?? null,
+      realText: document.getElementById("real-text")?.textContent ?? null,
+    }));
+    check("pseudo-localization leaves icon ligatures alone", () => {
+      assert.equal(after.iconFont, "home", `icon font was localized: ${after.iconFont}`);
+      assert.equal(after.iconTag, "menu", `icon tag was localized: ${after.iconTag}`);
+      assert.notEqual(after.realText, "home", "real text was not localized");
+    });
+  } finally {
+    await iconPage.close();
+  }
 
   const zoomed = await runAudit(config, {
     url: i18nPath,
@@ -389,8 +527,8 @@ async function main(): Promise<void> {
     assert.equal(effect.after, "rgb(17, 17, 17)");
   });
 
-  check("apply says nothing was written to disk", () => {
-    assert.match(goodFix.note, /Nothing was written to disk/);
+  check("apply says no source file was written", () => {
+    assert.match(goodFix.note, /No source file was written/);
   });
 
   const inertFix = await applyFix(config, {
@@ -478,6 +616,11 @@ async function main(): Promise<void> {
     assert.ok(shared, `clusters: ${sweep.clusters.map((c) => c.rule).join(", ")}`);
     assert.equal(shared?.routes, 4, `routes = ${shared?.routes}`);
     assert.equal(shared?.instances, 4, `instances = ${shared?.instances}`);
+  });
+
+  check("crawl clusters carry a sample element for triage", () => {
+    assert.ok(sweep.clusters.every((c) => c.sampleSelector.length > 0), "a cluster has no sampleSelector");
+    assert.ok(sweep.clusters.some((c) => c.sampleText), "no cluster carried sample text");
   });
 
   // -------------------------------------------------------- empty page guard

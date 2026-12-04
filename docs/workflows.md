@@ -41,7 +41,7 @@ O alvo some e aparece `text-same-as-background` no mesmo elemento:
 "regressions": [{ "rule": "text-same-as-background" }]
 ```
 
-`visual_apply` não escreve nada em disco. Ele valida a hipótese; a edição do arquivo é sua.
+`visual_apply` não escreve nos seus arquivos-fonte. Ele valida a hipótese; a edição do arquivo é sua.
 
 ## Crawl
 
@@ -59,8 +59,13 @@ descobre as rotas do próprio site e varre tudo.
   rotas destrutivas.
 - **Mais conservador que `visual_audit`**: 3 viewports e 15 findings por rota. Aumente explicitamente.
 - **Agrega entre rotas**: o mesmo defeito em 4 páginas vira **1 cluster com `routes: 4`**, não 4
-  findings. `sampleId` aponta para um finding real, então `visual_describe` continua funcionando.
+  findings. `sampleId`, `sampleSelector` e `sampleText` apontam para um finding real, então o cluster
+  já é acionável sem abrir a página.
 - **Cada rota tem seu `sessionId`**, então você pode aprofundar só na página que interessa.
+- **Sessões persistem** em `.visual-audit/sessions/` (estado local da máquina — mantenha
+  `.visual-audit/` no seu `.gitignore`), então `visual_describe`, `visual_recheck` e `visual_apply`
+  continuam funcionando depois de reiniciar o servidor — ou quando o host sobe um processo por
+  chamada.
 - **Paralelo por padrão** (`concurrency: 3`): cada rota ganha seu próprio browser context, então o
   resultado é idêntico em qualquer valor — só o tempo muda. Medido numa fixture de 4 rotas:
   13.2s sequencial → 7.8s com 3 → 5.7s com 4. Num app de 15 rotas é a diferença entre 45s e ~18s.
