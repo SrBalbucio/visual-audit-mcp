@@ -1,6 +1,6 @@
 {
   "name": "visual-audit-mcp",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "MCP server that enumerates suspicious visual conditions in HTML/CSS/JS/React pages and hands them to the model for judgement. It never decides what is a bug.",
   "type": "module",
   "license": "MIT",
