@@ -178,6 +178,10 @@ export interface AuditResult {
   engine: EngineId;
   browser: { kind: "launch" | "attach"; channel: string | null; engine: EngineId };
   viewports: Viewport[];
+  /** Conditions actually exercised by this run. */
+  conditions: ConditionId[];
+  /** Rule filter used by this run; null/undefined = all rules. */
+  rules?: string[] | null;
   breakpoints: { widths: number[]; source: "css" | "fallback" | "explicit" };
   passes: number;
   durationMs: number;

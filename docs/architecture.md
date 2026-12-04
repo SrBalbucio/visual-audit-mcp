@@ -42,6 +42,7 @@ src/
   report.ts             crops sob demanda
   recheck.ts            loop de verificação pós-correção
   incremental.ts        re-audit por subárvore + delta de HMR
+  baseline.ts           baseline temporal: save/list/drop + diff de sessões
   doctor.ts             ambiente + guarda de produção
   config.ts             config + env
   driver/               sessão de browser, determinismo
@@ -58,7 +59,6 @@ fixtures/               páginas com bugs plantados
 
 ## Roadmap
 
-- **baseline opcional** — diff temporal da mesma engine, além do diff entre engines.
 - **Tailwind / CSS-in-JS attribution** — hoje a origem vem do fiber do React em dev builds;
   utilities do Tailwind precisam de source map próprio.
 - **Não vamos fazer**: auditoria passiva contínua anexada a toda resposta de tool. Viola a fronteira

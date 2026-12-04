@@ -308,6 +308,8 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     engine,
     browser: { kind: opened.browserKind, channel: opened.channel, engine },
     viewports,
+    conditions,
+    rules: options.rules ?? null,
     breakpoints: { widths: breakpoints.derived, source: breakpoints.source },
     passes,
     durationMs: Date.now() - started,

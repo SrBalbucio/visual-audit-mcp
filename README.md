@@ -20,7 +20,7 @@ com evidência numérica e uma pergunta. A pergunta é o produto: é o que forç
 ## O que ele não é
 
 - Não é um browser MCP. Não expõe `navigate`, `click` ou `screenshot` genérico.
-- Não é um runner de teste visual com baseline (Percy/Chromatic/BackstopJS). Não precisa de "aprovado".
+- Não é um runner de aprovação visual com baseline de screenshots (Percy/Chromatic/BackstopJS). O baseline daqui é um diff de observações, sem "aprovado" por imagem.
 - Não é um linter de acessibilidade. `axe-core` já existe e é melhor nisso.
 
 ## Instalação
@@ -76,6 +76,7 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 | `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve nos seus arquivos-fonte.** |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
 | `visual_reaudit` | Loop de HMR: audita **só** as subárvores que mudaram e devolve `new` / `changed` / `resolved` / `persisting` contra a sessão baseline. Use com `visual_audit({keepOpen:true})` para não recarregar. |
+| `visual_baseline` | Salva uma auditoria como baseline nomeado e compara depois (`new` / `resolved` / `changed` / `persisting`). `list` e `drop` gerenciam o store local. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
 | `visual_doctor` | Verifica browser, config, URL, sidecar e — com `artifactsDir` — se sobrou atributo no build. |
@@ -84,7 +85,7 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 
 **Prometido**
 
-- 11 tools, 16 regras, 3 condições de renderização, 3 engines.
+- 12 tools, 16 regras, 3 condições de renderização, 3 engines.
 - Determinismo: `unstable: 0` nas fixtures, e duas execuções iguais devolvem ids idênticos.
 - Findings são observações; nenhuma regra declara sozinha que algo é bug.
 - Supressão nunca chega em produção: plugin Babel remove, guard de build falha, e há teste para os dois.
@@ -93,13 +94,14 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
   continua coberto.
 - Re-audit incremental pós-HMR: `visual_audit({keepOpen:true})` mantém a página; `visual_reaudit` varre
   só as subárvores alteradas e devolve o delta contra o baseline.
+- Baseline temporal: salva uma sessão por nome (`visual_baseline save`) e compara depois
+  (`compare`), com `new` / `resolved` / `changed` / `persisting`.
 - Página que não renderizou nunca é reportada como limpa (`page-not-rendered`).
 
 **Fora de escopo (fica para 1.1+)**
 
 - Firefox sem CDP: funciona, mas sem `arquivo:linha` e sem leitura de stylesheet cross-origin.
 - Crawl de SPA por `pushState` sem `<a href>` — use `routes`.
-- Baseline temporal (diff da mesma engine ao longo do tempo).
 - `visual_apply` que vence `!important` (hoje avisa que a declaração não teve efeito).
 
 ## Limitações conhecidas
@@ -114,6 +116,8 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 - Modo `attach` (CDP) não garante determinismo: o preset é best-effort.
 - `keepOpen`/dirty roots de HMR exigem um servidor MCP persistente. Hosts que sobem um processo por
   chamada devem passar `scopes` explícito e aceitar um reload por re-audit.
+- Baseline temporal é específico de engine/viewport/máquina e não é aprovação de screenshot; salve-o
+  localmente (`.visual-audit/baselines/`).
 - Sem scroll virtual, iframes ou shadow DOM fechado.
 
 Mais detalhe e roadmap em [`docs/architecture.md`](https://github.com/SrBalbucio/visual-audit-mcp/blob/main/docs/architecture.md).

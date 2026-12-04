@@ -24,10 +24,11 @@ import { applyPseudoLocale } from "../probes/conditions.js";
 import { collectInPage } from "../probes/inpage.js";
 import { drainDirty } from "../probes/runtime.js";
 import type { ReauditReport } from "../incremental.js";
-import { latestSession, reaudit, remember, toIndex, type ServerState } from "../tools.js";
+import type { BaselineDiffReport } from "../baseline.js";
+import { baselineAction, latestSession, reaudit, remember, toIndex, type ServerState } from "../tools.js";
 import { sessionDir } from "../sessions.js";
 import { triage } from "../triage.js";
-import type { RawFinding, Viewport } from "../types.js";
+import type { AuditResult, Finding, RawFinding, Viewport } from "../types.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -751,6 +752,122 @@ async function main(): Promise<void> {
   } finally {
     if (hmrOpened.page) await hmrOpened.page.close().catch(() => {});
   }
+
+  // ------------------------------------------------------- temporal baseline
+  const baselineState: ServerState = { cfg: config, configSource: null, sessions: new Map() };
+  remember(baselineState, geometry);
+  const savedBaseline = (await baselineAction(baselineState, {
+    action: "save",
+    name: "smoke-baseline",
+    sessionId: geometry.sessionId,
+  })) as { saved: { name: string; findings: number; url: string } };
+  check("a baseline is saved with the session's metadata", () => {
+    assert.equal(savedBaseline.saved.name, "smoke-baseline");
+    assert.ok(savedBaseline.saved.findings > 0, "baseline has no findings");
+    assert.equal(savedBaseline.saved.url, geometry.url);
+  });
+
+  const listed = (await baselineAction(baselineState, { action: "list" })) as {
+    baselines: Array<{ name: string; savedAt: string }>;
+  };
+  check("baselines are listed by name", () => {
+    assert.ok(listed.baselines.some((b) => b.name === "smoke-baseline"), JSON.stringify(listed.baselines));
+  });
+
+  const same = (await baselineAction(baselineState, {
+    action: "compare",
+    name: "smoke-baseline",
+    sessionId: geometry.sessionId,
+  })) as BaselineDiffReport;
+  check("comparing the same session produces no delta", () => {
+    assert.equal(same.summary.new, 0);
+    assert.equal(same.summary.resolved, 0);
+    assert.equal(same.summary.changed, 0);
+    assert.ok(same.summary.persisting > 0, "no persisting findings");
+  });
+
+  const fresh = (await baselineAction(baselineState, {
+    action: "compare",
+    name: "smoke-baseline",
+  })) as BaselineDiffReport;
+  check("a fresh audit against the baseline is stable", () => {
+    assert.equal(fresh.summary.new, 0, `new: ${JSON.stringify(fresh.new.slice(0, 3))}`);
+    assert.equal(fresh.summary.resolved, 0, `resolved: ${JSON.stringify(fresh.resolved.slice(0, 3))}`);
+    assert.equal(fresh.summary.changed, 0, `changed: ${JSON.stringify(fresh.changed.slice(0, 3))}`);
+    assert.ok(fresh.summary.persisting > 0, "nothing persisting");
+  });
+
+  const targetFinding = geometry.findings[0];
+  const withoutTarget: AuditResult = {
+    ...geometry,
+    sessionId: "s_temporal_resolved",
+    findings: geometry.findings.filter((f) => f.id !== targetFinding.id),
+  };
+  remember(baselineState, withoutTarget);
+  const resolvedReport = (await baselineAction(baselineState, {
+    action: "compare",
+    name: "smoke-baseline",
+    sessionId: withoutTarget.sessionId,
+  })) as BaselineDiffReport;
+  check("a finding missing from the current session is resolved", () => {
+    assert.equal(resolvedReport.summary.resolved, 1, JSON.stringify(resolvedReport.summary));
+    assert.equal(resolvedReport.resolved[0]?.id, targetFinding.id);
+  });
+
+  const extra: Finding = {
+    ...targetFinding,
+    id: "f_deadbeef",
+    rule: "text-truncated",
+    element: { ...targetFinding.element, selector: "#synthetic-new" },
+    question: "Synthetic new finding?",
+  };
+  const withExtra: AuditResult = {
+    ...geometry,
+    sessionId: "s_temporal_new",
+    findings: [...geometry.findings, extra],
+  };
+  remember(baselineState, withExtra);
+  const newReport = (await baselineAction(baselineState, {
+    action: "compare",
+    name: "smoke-baseline",
+    sessionId: withExtra.sessionId,
+  })) as BaselineDiffReport;
+  check("a finding absent from the baseline is new", () => {
+    assert.ok(newReport.summary.new >= 1, JSON.stringify(newReport.summary));
+    assert.ok(newReport.new.some((f) => f.id === extra.id), JSON.stringify(newReport.new));
+  });
+
+  const changedFinding: Finding = {
+    ...targetFinding,
+    severity: targetFinding.severity === "critical" ? "major" : "critical",
+    bbox: { ...targetFinding.bbox, x: targetFinding.bbox.x + 20 },
+  };
+  const withChanged: AuditResult = {
+    ...geometry,
+    sessionId: "s_temporal_changed",
+    findings: geometry.findings.map((f) => (f.id === targetFinding.id ? changedFinding : f)),
+  };
+  remember(baselineState, withChanged);
+  const changedReport = (await baselineAction(baselineState, {
+    action: "compare",
+    name: "smoke-baseline",
+    sessionId: withChanged.sessionId,
+  })) as BaselineDiffReport;
+  check("a finding with different severity/geometry is changed", () => {
+    assert.equal(changedReport.summary.changed, 1, JSON.stringify(changedReport.summary));
+    assert.equal(changedReport.changed[0]?.previousSeverity, targetFinding.severity);
+  });
+
+  const dropped = (await baselineAction(baselineState, { action: "drop", name: "smoke-baseline" })) as {
+    dropped: boolean;
+  };
+  const afterDrop = (await baselineAction(baselineState, { action: "list" })) as {
+    baselines: Array<{ name: string }>;
+  };
+  check("a baseline can be dropped", () => {
+    assert.equal(dropped.dropped, true);
+    assert.ok(!afterDrop.baselines.some((b) => b.name === "smoke-baseline"));
+  });
 
   // ------------------------------------------------------------------- crawl
   const site = path.join(root, "fixtures", "site", "index.html");

@@ -33,6 +33,13 @@
 - **Observer de runtime corrigido.** O `MutationObserver` era instalado em
   `document.documentElement` no início do documento, quando ele ainda é `null`; flashes e dirty
   roots nunca eram observados. Agora observa o `Document`.
+- **Baseline temporal.** `visual_baseline` salva uma sessão por nome e compara uma execução posterior:
+  `compare` re-audita a URL nas mesmas viewports/condições/engine (ou usa uma sessão existente) e
+  devolve `new` / `resolved` / `changed` / `persisting` com resumo por regra. Baselines ficam em
+  `.visual-audit/baselines/` (locais e específicos de engine/viewport).
+- **`AuditResult.conditions` e `AuditResult.rules`** passam a registrar a matriz de condições e o
+  filtro de regras realmente usados; sessões antigas derivam as condições das findings e assumem
+  todas as regras.
 
 ## 1.2.1
 

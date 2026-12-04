@@ -34,6 +34,7 @@ report a finding to the user as a defect without checking it. `confidence` is ho
 | `visual_apply` | one audit | before editing CSS, not after |
 | `visual_recheck` | partial audit | after editing, on the findings you touched |
 | `visual_reaudit` | scoped audit | after an HMR edit, on a live page or with explicit `scopes` |
+| `visual_baseline` | one render on compare | after a refactor/release, not on every edit |
 
 The two-stage output exists so you don't drown: `visual_audit` returns an index with no images,
 `visual_describe` returns crops for the ids you choose. **Never call `visual_describe` without
@@ -153,6 +154,16 @@ DOM observer. It re-scans only those subtrees at the baseline viewports and retu
 Without a live page, pass `scopes` and it reloads once. `keepOpen` only supports the default
 condition. Auto-detection sees structural DOM changes; a CSS-only HMR update may need explicit
 `scopes`.
+
+## Temporal baseline
+
+`visual_baseline` saves an audit under a name and compares a later run against it: `save` → edit or
+deploy → `compare`. `compare` without `sessionId` re-audits the baseline URL at the same
+engine/viewports/conditions/mode. The report returns `new` / `resolved` / `changed` / `persisting`
+plus a per-rule summary; `persisting` is only counted. This is a temporal diff of observations, not
+a screenshot approval workflow. Baselines are machine-local and engine/viewport-specific. Pass a
+**full audit** session to `compare`; a scoped `visual_reaudit` session is a subset and would make the
+whole baseline look resolved.
 
 ## Anti-patterns
 

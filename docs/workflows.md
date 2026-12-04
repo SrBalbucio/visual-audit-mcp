@@ -96,3 +96,27 @@ que vai gastar.
   `scopes` explícito nesse caso.
 - A identidade do finding é regra + seletor + condição. Substituir um elemento mantendo o mesmo
   seletor pode aparecer como `changed`, não como `new`. `resolved` é best-effort sobre o DOM atual.
+
+## Baseline temporal
+
+`visual_baseline` salva uma auditoria nomeada e compara uma execução posterior:
+
+```jsonc
+{ "action": "save", "name": "checkout-1440", "sessionId": "s_..." } // omita sessionId para a última
+{ "action": "list" }
+{ "action": "compare", "name": "checkout-1440" }                    // re-audita a URL do baseline
+{ "action": "compare", "name": "checkout-1440", "sessionId": "s_..." } // ou compara uma sessão
+{ "action": "drop", "name": "checkout-1440" }
+```
+
+- `compare` sem `sessionId` roda uma auditoria nova na mesma URL, engine, viewports, condições e mode
+  do baseline.
+- O resultado é `new` / `resolved` / `changed` / `persisting`, com resumo por regra. `persisting` só
+  vem como contagem.
+- `changed` compara severidade e geometria (tolerância de 2px) na mesma viewport.
+- O baseline é local de máquina (`.visual-audit/baselines/`), específico de engine/viewport; não é
+  aprovação de screenshot.
+- Em `sessionId`, use uma sessão de auditoria **completa**. Uma sessão de `visual_reaudit` é um
+  subconjunto escopado e faria o baseline inteiro parecer resolvido.
+- Se o orçamento da auditoria atual truncar findings, o `note` avisa que `resolved` pode estar
+  subestimado; o mesmo vale para o baseline e `new`.

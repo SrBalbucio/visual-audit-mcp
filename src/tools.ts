@@ -13,6 +13,15 @@ import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppres
 import { latestSessionFromDisk, loadSession, saveSession, MAX_SESSIONS } from "./sessions.js";
 import { runDoctor } from "./doctor.js";
 import { reauditScopes, type ReauditReport } from "./incremental.js";
+import {
+  baselineConditions,
+  compareSessions,
+  defaultBaselineName,
+  dropBaseline,
+  listBaselines,
+  loadBaseline,
+  saveBaseline,
+} from "./baseline.js";
 import { drainDirty } from "./probes/runtime.js";
 import type { OpenedPage } from "./driver/session.js";
 
@@ -147,6 +156,69 @@ export async function reaudit(
   return report;
 }
 
+export interface BaselineArgs {
+  action?: "save" | "list" | "compare" | "drop";
+  name?: string;
+  sessionId?: string;
+  url?: string;
+  engine?: "chromium" | "webkit" | "firefox";
+  mode?: "fast" | "deep";
+  conditions?: Array<"default" | "pseudo-i18n" | "text-zoom">;
+  maxFindings?: number;
+}
+
+export async function baselineAction(state: ServerState, args: BaselineArgs): Promise<unknown> {
+  const action = args.action ?? "list";
+
+  if (action === "list") {
+    return { baselines: listBaselines(state.cfg) };
+  }
+
+  if (action === "drop") {
+    const name = args.name?.trim();
+    if (!name) throw new Error('drop needs a baseline name. Use action:"list" to see them.');
+    return { name, dropped: dropBaseline(state.cfg, name) };
+  }
+
+  if (action === "save") {
+    const session = latestSession(state, args.sessionId);
+    const name = args.name?.trim() || defaultBaselineName(session.url);
+    const replaced = loadBaseline(state.cfg, name) !== null;
+    return { saved: saveBaseline(state.cfg, session, name), replaced };
+  }
+
+  // compare
+  const name = args.name?.trim();
+  if (!name) throw new Error('compare needs a baseline name. Use action:"list" to see them.');
+  const baseline = loadBaseline(state.cfg, name);
+  if (!baseline) {
+    const available = listBaselines(state.cfg).map((meta) => meta.name);
+    throw new Error(`Unknown baseline "${name}". Available: ${available.join(", ") || "none"}.`);
+  }
+
+  let current: AuditResult;
+  if (args.sessionId) {
+    current = latestSession(state, args.sessionId);
+  } else {
+    const conditions =
+      args.conditions && args.conditions.length ? args.conditions : baselineConditions(baseline.session);
+    // Do not let a smaller default budget manufacture "resolved" findings.
+    const baselineTotal = baseline.session.findings.length + baseline.session.stats.truncated;
+    current = await runAudit(state.cfg, {
+      url: args.url ?? baseline.session.url,
+      engine: args.engine ?? baseline.session.engine,
+      mode: args.mode ?? baseline.session.mode,
+      conditions,
+      viewports: baseline.session.viewports,
+      rules: baseline.session.rules ?? null,
+      maxFindings: args.maxFindings ?? Math.min(500, Math.max(state.cfg.budget.maxFindings, baselineTotal)),
+    });
+    remember(state, current);
+  }
+
+  return compareSessions(baseline.session, current, { name: baseline.name, savedAt: baseline.savedAt });
+}
+
 /** Compact index: what the model sees before paying for any image. */
 export function toIndex(result: AuditResult): unknown {
   return {
@@ -159,6 +231,8 @@ export function toIndex(result: AuditResult): unknown {
     passes: result.passes,
     durationMs: result.durationMs,
     viewports: result.viewports.map((v) => `${v.width}x${v.height}`),
+    conditions: result.conditions ?? [],
+    rules: result.rules ?? null,
     breakpoints: result.breakpoints,
     stats: result.stats,
     page: result.page,
@@ -462,6 +536,45 @@ export function registerTools(server: McpServer, state: ServerState): void {
     async (args) => {
       try {
         return { content: [json(await reaudit(state, args))] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------- baseline
+  server.registerTool(
+    "visual_baseline",
+    {
+      title: "Save, list or compare a temporal baseline",
+      description:
+        "A baseline is a saved audit of one URL at one engine/viewport/condition matrix. save snapshots a " +
+        "session (latest by default); compare re-audits the baseline URL (or uses the sessionId you pass) " +
+        "and returns new / resolved / changed / persisting findings plus a per-rule summary; list and drop " +
+        "manage the store. Baselines are machine-local under .visual-audit/baselines/.",
+      inputSchema: {
+        action: z.enum(["save", "list", "compare", "drop"]).optional().describe("Default: list."),
+        name: z
+          .string()
+          .optional()
+          .describe("Baseline name. save derives one from the URL when omitted; compare/drop need it."),
+        sessionId: z.string().optional().describe("Session to save (default latest) or the full session to compare."),
+        url: z.string().optional().describe("compare only: override the URL to re-audit."),
+        engine: z
+          .enum(["chromium", "webkit", "firefox"])
+          .optional()
+          .describe("compare only: override the engine; a mismatch is called out."),
+        mode: z.enum(["fast", "deep"]).optional().describe("compare only: override the mode."),
+        conditions: z
+          .array(z.enum(["default", "pseudo-i18n", "text-zoom"]))
+          .optional()
+          .describe("compare only: conditions for the fresh audit. Default: the baseline's conditions."),
+        maxFindings: z.number().int().min(1).max(500).optional().describe("compare only: budget for the fresh audit."),
+      },
+    },
+    async (args) => {
+      try {
+        return { content: [json(await baselineAction(state, args))] };
       } catch (err) {
         return fail(err);
       }

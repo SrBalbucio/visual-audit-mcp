@@ -5,6 +5,7 @@ dist/
 # local, machine-specific state
 .visual-audit/cache.json
 .visual-audit/sessions/
+.visual-audit/baselines/
 
 # suppressions.json IS committed on purpose (it is the source of truth for
 # things that cannot carry a data attribute, e.g. third-party markup)

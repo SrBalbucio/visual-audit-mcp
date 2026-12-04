@@ -213,6 +213,8 @@ export async function reauditScopes(
           ? { kind: options.live.browserKind, channel: options.live.channel, engine: options.live.engine }
           : baseline.browser,
       viewports,
+      conditions: ["default"],
+      rules: options.rules ?? null,
       breakpoints: { widths: viewports.map((v) => v.width), source: "explicit" },
       passes: 1,
       durationMs: Date.now() - started,
