@@ -19,10 +19,12 @@ import { inspectElement } from "../inspect.js";
 import { compareEngines } from "../compare.js";
 import { crawl } from "../crawl.js";
 import { applyFix } from "../apply.js";
-import { disposeBrowser, openPage } from "../driver/session.js";
+import { disposeBrowser, openPage, type OpenedPage } from "../driver/session.js";
 import { applyPseudoLocale } from "../probes/conditions.js";
 import { collectInPage } from "../probes/inpage.js";
-import { latestSession, remember, toIndex, type ServerState } from "../tools.js";
+import { drainDirty } from "../probes/runtime.js";
+import type { ReauditReport } from "../incremental.js";
+import { latestSession, reaudit, remember, toIndex, type ServerState } from "../tools.js";
 import { sessionDir } from "../sessions.js";
 import { triage } from "../triage.js";
 import type { RawFinding, Viewport } from "../types.js";
@@ -31,6 +33,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const broken = path.join(root, "fixtures", "broken.html");
 const reactMock = path.join(root, "fixtures", "react-mock.html");
+const hmrPath = path.join(root, "fixtures", "hmr.html");
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "visual-audit-"));
 const { config } = loadConfig(root);
@@ -676,6 +679,78 @@ async function main(): Promise<void> {
     );
     assert.match(collateral.note, /new observation/);
   });
+
+  // ------------------------------------------------------- incremental re-audit
+  const hmrOpened: { page: OpenedPage | null } = { page: null };
+  try {
+    const hmrBaseline = await runAudit(config, {
+      url: hmrPath,
+      mode: "fast",
+      viewports: [vp(1024)],
+      keepOpen: true,
+      onOpened: (opened) => {
+        hmrOpened.page = opened;
+      },
+    });
+    const baselineTarget = hmrBaseline.findings.find((f) => f.element.id === "target");
+    const outsideTarget = hmrBaseline.findings.find((f) => f.element.id === "outside-target");
+    check("the HMR fixture starts with in-scope and out-of-scope findings", () => {
+      assert.ok(baselineTarget, `findings: ${hmrBaseline.findings.map((f) => f.element.selector).join(", ")}`);
+      assert.ok(outsideTarget, "the out-of-scope control was not reported");
+    });
+
+    const liveState: ServerState = { cfg: config, configSource: null, sessions: new Map() };
+    remember(liveState, hmrBaseline);
+    liveState.live = { opened: hmrOpened.page!, sessionId: hmrBaseline.sessionId, url: hmrBaseline.url };
+
+    await hmrOpened.page!.page.evaluate(() => {
+      const target = document.getElementById("target");
+      if (target) (target as HTMLElement).style.color = "#111111";
+    });
+    const fixed = (await reaudit(liveState, { scopes: ["#app"] })) as ReauditReport;
+    check("a scoped re-audit resolves a finding fixed inside the scope", () => {
+      assert.equal(fixed.live, true);
+      assert.ok(fixed.delta.resolved.some((f) => f.id === baselineTarget?.id), JSON.stringify(fixed.delta));
+      assert.ok(
+        !fixed.delta.resolved.some((f) => f.selector === "#outside-target"),
+        "an out-of-scope finding was reported as resolved",
+      );
+      assert.ok(!fixed.findings.some((f) => f.selector === "#target"), "fixed finding still present");
+    });
+
+    await hmrOpened.page!.page.evaluate(() => {
+      const p = document.createElement("p");
+      p.id = "target2";
+      p.className = "bad";
+      p.textContent = "New bad copy";
+      document.getElementById("app")?.appendChild(p);
+    });
+    await hmrOpened.page!.page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    const dirty = await hmrOpened.page!.page.evaluate(drainDirty, false);
+    check("HMR mutations mark their subtree dirty", () => {
+      assert.ok(dirty.includes("#app"), JSON.stringify(dirty));
+    });
+
+    // No scopes: exercise the auto dirty-root path in reaudit().
+    const incremental = (await reaudit(liveState, {})) as ReauditReport;
+    check("a scoped re-audit reports only the dirty subtree", () => {
+      assert.equal(incremental.live, true);
+      assert.ok(
+        incremental.delta.new.some((f) => f.selector === "#target2"),
+        JSON.stringify(incremental.delta),
+      );
+      assert.ok(
+        !incremental.findings.some((f) => f.selector === "#outside-target"),
+        "scoped findings leaked outside the dirty subtree",
+      );
+      assert.ok(
+        incremental.scopes.some((s) => s.selector === "#app" && s.matched > 0),
+        JSON.stringify(incremental.scopes),
+      );
+    });
+  } finally {
+    if (hmrOpened.page) await hmrOpened.page.close().catch(() => {});
+  }
 
   // ------------------------------------------------------------------- crawl
   const site = path.join(root, "fixtures", "site", "index.html");

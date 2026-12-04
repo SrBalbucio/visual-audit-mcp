@@ -33,6 +33,7 @@ report a finding to the user as a defect without checking it. `confidence` is ho
 | `visual_crawl` | routes × audit | `dryRun` first, always |
 | `visual_apply` | one audit | before editing CSS, not after |
 | `visual_recheck` | partial audit | after editing, on the findings you touched |
+| `visual_reaudit` | scoped audit | after an HMR edit, on a live page or with explicit `scopes` |
 
 The two-stage output exists so you don't drown: `visual_audit` returns an index with no images,
 `visual_describe` returns crops for the ids you choose. **Never call `visual_describe` without
@@ -55,6 +56,15 @@ visual_recheck(sessionId, ids)          ← "resolved" / "present" / "moved"
 Skip steps when the answer is obvious. Do not skip `visual_apply` when you are about to change a
 layout rule you don't fully understand — it costs one render and prevents the "fixed it, broke
 something else" cycle.
+
+With a dev server and HMR, keep the page alive and avoid reloading:
+
+```
+visual_audit(url, keepOpen: true)
+    ↓  edit the component (Vite/Fast Refresh applies in place)
+visual_reaudit()                                  ← uses the dirty roots HMR touched
+visual_reaudit({ scopes: ["#checkout"] })         ← or name the changed subtrees
+```
 
 ## Choosing the entry point
 
@@ -134,14 +144,25 @@ Report `findingsOnlyInTarget` and `root` divergences. Do not report `shifted` as
 that native controls and `system-ui` differ by a few pixels in every engine — that is expected, not
 a defect.
 
+## HMR / incremental
+
+`visual_audit({ keepOpen: true })` keeps the page alive. After a Vite/Fast Refresh edit, call
+`visual_reaudit` with the changed selectors, or omit them to use the dirty roots recorded by the
+DOM observer. It re-scans only those subtrees at the baseline viewports and returns
+`new` / `changed` / `resolved` / `persisting`; its `sessionId` works with `visual_describe`.
+Without a live page, pass `scopes` and it reloads once. `keepOpen` only supports the default
+condition. Auto-detection sees structural DOM changes; a CSS-only HMR update may need explicit
+`scopes`.
+
 ## Anti-patterns
 
 - Auditing every route of a large app "just to see". Crawl with `dryRun`, then pick.
 - Describing 40 findings to "be thorough". Judge the top ten; describe more only if needed.
 - Calling every `low-contrast` a bug. Many are brand choices or large-text exceptions — check
   `fontSizePx` and `bold` against the required ratio.
-- Treating `shifted` divergences or fixed-bar occlusion as defects.
-- Editing CSS to fix something, then running a full audit to check. Use `visual_recheck`.
+- Treating `shifted` divergences, or a fixed-bar occlusion with `scrollTest: "clearable"`, as defects.
+- Editing CSS to fix something, then running a full audit to check. Use `visual_recheck`, or
+  `visual_reaudit` with the changed subtree when the page is live.
 - Suppressing to silence. A suppression without `why` and `until` is a deleted test.
 - Trusting one engine. If the user cares about Safari, it is `visual_compare`, not a second
   `visual_audit`.

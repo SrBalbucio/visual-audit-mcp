@@ -75,6 +75,7 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 | `visual_crawl` | Descobre as rotas do próprio site (links, same-site, profundidade limitada), audita todas e **agrega defeitos entre rotas**. `dryRun:true` lista as rotas sem auditar. |
 | `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve nos seus arquivos-fonte.** |
 | `visual_recheck` | Depois de corrigir: re-audita **só** aquelas viewports/regras e diz `resolved` / `present` / `moved`. |
+| `visual_reaudit` | Loop de HMR: audita **só** as subárvores que mudaram e devolve `new` / `changed` / `resolved` / `persisting` contra a sessão baseline. Use com `visual_audit({keepOpen:true})` para não recarregar. |
 | `visual_suppress` | Devolve o `data-visual-ok` exato para colar (com `why=` e `until=`). `write:true` também grava no sidecar. |
 | `visual_suppressions` | `list` / `lint` / `prune`. O contrapeso: supressão apodrece e podridão esconde regressão. |
 | `visual_doctor` | Verifica browser, config, URL, sidecar e — com `artifactsDir` — se sobrou atributo no build. |
@@ -83,13 +84,15 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 
 **Prometido**
 
-- 10 tools, 16 regras, 3 condições de renderização, 3 engines.
+- 11 tools, 16 regras, 3 condições de renderização, 3 engines.
 - Determinismo: `unstable: 0` nas fixtures, e duas execuções iguais devolvem ids idênticos.
 - Findings são observações; nenhuma regra declara sozinha que algo é bug.
 - Supressão nunca chega em produção: plugin Babel remove, guard de build falha, e há teste para os dois.
 - Crawl agrega defeitos entre rotas; `compare` separa divergência de layout do ruído de engine.
 - Oclusão por overlay fixo é re-testada após scroll: `info` se o controle fica clicável, `critical` se
   continua coberto.
+- Re-audit incremental pós-HMR: `visual_audit({keepOpen:true})` mantém a página; `visual_reaudit` varre
+  só as subárvores alteradas e devolve o delta contra o baseline.
 - Página que não renderizou nunca é reportada como limpa (`page-not-rendered`).
 
 **Fora de escopo (fica para 1.1+)**
@@ -109,6 +112,8 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 - Contraste sobre gradiente/imagem é **estimado** — o finding fica com `confidence` baixa e um aviso.
 - `_debugSource` do React só existe em build de desenvolvimento.
 - Modo `attach` (CDP) não garante determinismo: o preset é best-effort.
+- `keepOpen`/dirty roots de HMR exigem um servidor MCP persistente. Hosts que sobem um processo por
+  chamada devem passar `scopes` explícito e aceitar um reload por re-audit.
 - Sem scroll virtual, iframes ou shadow DOM fechado.
 
 Mais detalhe e roadmap em [`docs/architecture.md`](https://github.com/SrBalbucio/visual-audit-mcp/blob/main/docs/architecture.md).

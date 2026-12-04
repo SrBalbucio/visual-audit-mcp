@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: hmr</title>
+    <style>
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #111111;
+        font-family: Arial, Helvetica, sans-serif;
+        padding: 24px;
+      }
+      p { margin: 0 0 12px; }
+
+      /* Both are white on white; the incremental test scopes only #app. */
+      .bad { color: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <div id="app"><p id="target" class="bad">Pristine copy</p></div>
+    <div id="spacer" style="height: 24px"></div>
+    <div id="outside"><p id="outside-target" class="bad">Outside copy</p></div>
+  </body>
+</html>

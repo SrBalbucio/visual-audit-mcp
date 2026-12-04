@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
 import type { Page } from "playwright-core";
 import type { AuditResult, ConditionId, Config, EngineId, LayoutFrame, Signal, Viewport } from "./types.js";
-import { openPage } from "./driver/session.js";
+import { openPage, type OpenedPage } from "./driver/session.js";
 import { stabilize, waitQuiet } from "./driver/determinism.js";
 import { buildViewports, discoverBreakpoints } from "./discovery/breakpoints.js";
 import { collectInPage, type CollectorOptions } from "./probes/inpage.js";
@@ -110,6 +110,14 @@ export interface AuditOptions {
    * each pass reloads the document.
    */
   transform?: (page: Page) => Promise<void>;
+  /**
+   * Keep the browser context alive after the audit so a live re-audit can
+   * reuse the page across HMR updates. Only meaningful with the default
+   * condition; the caller owns closing it.
+   */
+  keepOpen?: boolean;
+  /** Called once the page is open, before navigation. */
+  onOpened?: (opened: OpenedPage) => void;
 }
 
 export async function runAudit(cfg: Config, options: AuditOptions): Promise<AuditResult> {
@@ -124,6 +132,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
   const bootstrapViewport: Viewport = { width: 1440, height: 900, dpr: 1, label: "bootstrap" };
   const engine: EngineId = options.engine ?? cfg.browser.engine;
   const opened = await openPage(cfg, bootstrapViewport, engine);
+  options.onOpened?.(opened);
   const page = opened.page;
 
   const consoleErrors: string[] = [];
@@ -265,7 +274,7 @@ export async function runAudit(cfg: Config, options: AuditOptions): Promise<Audi
     });
   }
 
-  await opened.close();
+  if (!options.keepOpen) await opened.close();
 
   const sidecar = loadSidecar(cfg.suppress.sidecar);
   const { findings, stats, suppressedIds } = triage(entries, {

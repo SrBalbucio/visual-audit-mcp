@@ -25,6 +25,14 @@
   `fixed`/`sticky`, o coletor rola o controle até centro/topo/base, re-testa `elementFromPoint` e
   restaura a posição. `scrollTest: "clearable"` continua `info`; `"still-occluded"` vira `critical`.
   O triage passa a apresentar evidência, bbox e pergunta da pior severidade entre viewports.
+- **Re-audit incremental pós-HMR.** `visual_audit({ keepOpen: true })` mantém a página viva;
+  `visual_reaudit` usa as raízes que o DOM observer marcou como sujas (ou `scopes` explícitos), varre
+  só essas subárvores nas mesmas viewports e devolve `new` / `changed` / `resolved` / `persisting`
+  contra a sessão baseline. Sem página live, recarrega uma vez. `keepOpen` só vale para a condição
+  `default`.
+- **Observer de runtime corrigido.** O `MutationObserver` era instalado em
+  `document.documentElement` no início do documento, quando ele ainda é `null`; flashes e dirty
+  roots nunca eram observados. Agora observa o `Document`.
 
 ## 1.2.1
 

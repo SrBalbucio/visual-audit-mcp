@@ -20,6 +20,12 @@ export interface CollectorOptions {
   rules: string[] | null;
   /** Rendering condition being measured. Some rules only exist here. */
   condition: string;
+  /**
+   * Re-audit only these CSS subtrees. Undefined/empty means the whole page.
+   * The scope roots also pull in their parent and direct siblings so boundary
+   * interactions (overlap, off-screen) are still observable.
+   */
+  scopes?: string[];
   /** Capture a per-element layout fingerprint for cross-engine comparison. */
   captureLayout?: boolean;
 }
@@ -30,6 +36,10 @@ export interface CollectorOutput {
   layout?: LayoutItem[];
   meta: {
     elementsScanned: number;
+    /** Total body elements, independent of scopes: used for page health. */
+    totalElements: number;
+    /** Each requested scope and how many elements it matched. */
+    scopes: Array<{ selector: string; matched: number }>;
     durationMs: number;
     viewportWidth: number;
     viewportHeight: number;
@@ -513,9 +523,55 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   const all = document.querySelectorAll("body *");
   const limit = Math.min(all.length, MAX);
+  const scopeSelectors = (options.scopes ?? []).filter((selector) => Boolean(selector));
+  const scopeInfo: Array<{ selector: string; matched: number }> = [];
+  const scopeRoots: Element[] = [];
+  for (let s = 0; s < scopeSelectors.length; s++) {
+    const selector = scopeSelectors[s];
+    let matches: Element[] = [];
+    try {
+      matches = Array.from(document.querySelectorAll(selector));
+    } catch {
+      matches = [];
+    }
+    scopeInfo.push({ selector, matched: matches.length });
+    for (let m = 0; m < matches.length; m++) {
+      if (scopeRoots.indexOf(matches[m]) === -1) scopeRoots.push(matches[m]);
+    }
+  }
+  const scoped = scopeSelectors.length > 0;
+  const allowed = new Set<Element>();
+  if (scoped) {
+    for (let r = 0; r < scopeRoots.length; r++) {
+      const root = scopeRoots[r];
+      allowed.add(root);
+      const descendants = root.querySelectorAll("*");
+      for (let d = 0; d < descendants.length; d++) allowed.add(descendants[d]);
+      // Pull in the boundary so a changed child that now overlaps or pushes a
+      // sibling is still observable without scanning the whole page.
+      const parent = root.parentElement;
+      if (parent) {
+        allowed.add(parent);
+        for (let c = 0; c < parent.children.length; c++) allowed.add(parent.children[c]);
+      }
+    }
+  }
+  const inScope = (el: Element): boolean => !scoped || allowed.has(el);
+  // For occlusion, an ancestor of the scope can be the thing that covers (a
+  // fixed bar containing the edited component), so include that direction too.
+  const relatedToScope = (el: Element | null): boolean => {
+    if (!el) return false;
+    if (inScope(el)) return true;
+    for (let r = 0; r < scopeRoots.length; r++) {
+      if (el.contains(scopeRoots[r])) return true;
+    }
+    return false;
+  };
+
   const elements: Element[] = [];
   for (let i = 0; i < limit; i++) {
     const el = all[i];
+    if (scoped && !allowed.has(el)) continue;
     const tag = el.tagName.toLowerCase();
     if (SKIP_TAGS.has(tag)) continue;
     elements.push(el);
@@ -781,7 +837,15 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   // ---------- rule: overlap between static siblings ----------
 
-  const byParent = new Map<Element, Element[]>();
+  const byParent = new Map<Element, Set<Element>>();
+  const addToGroup = (parent: Element, el: Element): void => {
+    let group = byParent.get(parent);
+    if (!group) {
+      group = new Set<Element>();
+      byParent.set(parent, group);
+    }
+    group.add(el);
+  };
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
     if (!displayed(el)) continue;
@@ -792,15 +856,23 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     if (area(b) < 100) continue;
     const parent = el.parentElement;
     if (!parent) continue;
-    let group = byParent.get(parent);
-    if (!group) {
-      group = [];
-      byParent.set(parent, group);
+    addToGroup(parent, el);
+    // In a scoped re-audit, a changed child can now overlap a sibling that was
+    // never part of the scope. Pull the direct siblings in for comparison.
+    if (scoped) {
+      for (let c = 0; c < parent.children.length; c++) {
+        const sibling = parent.children[c];
+        if (sibling === el || !displayed(sibling)) continue;
+        const ss = styleOf(sibling);
+        if (ss.position !== "static" || ss.display === "contents") continue;
+        if (area(rectOf(sibling)) < 100) continue;
+        addToGroup(parent, sibling);
+      }
     }
-    group.push(el);
   }
 
-  byParent.forEach((group) => {
+  byParent.forEach((set) => {
+    const group = Array.from(set);
     if (group.length < 2 || group.length > 40) return;
     for (let i = 0; i < group.length; i++) {
       for (let j = i + 1; j < group.length; j++) {
@@ -977,6 +1049,11 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     }
     const overlayByDesign = overlayRoot !== null;
 
+    // In a scoped re-audit, keep the occlusion when either side is in the
+    // dirty subtree: a changed control may be covered by an old bar, and a
+    // changed bar may cover an old control.
+    if (scoped && !relatedToScope(el) && !relatedToScope(hit) && !relatedToScope(overlayRoot)) continue;
+
     // A fixed/sticky bar may be an action bar the user can scroll past. Only
     // call it a defect when scrolling does not make the control clickable.
     const scrollTest = overlayByDesign ? canScrollClear(el) : null;
@@ -1010,6 +1087,7 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   for (let i = 0; i < interactive.length && i < 600; i++) {
     const el = interactive[i];
+    if (!inScope(el)) continue;
     if (!displayed(el)) continue;
     const b = rectOf(el);
     if (b.width === 0 || b.height === 0) continue;
@@ -1082,19 +1160,23 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
       if (culprits.some((c) => c.selector === selectorOf(el))) continue;
       culprits.push(toRef(el));
     }
-    emit(
-      "document-horizontal-overflow",
-      "major",
-      0.93,
-      doc,
-      {
-        scrollWidth: doc.scrollWidth,
-        clientWidth: doc.clientWidth,
-        overflowingBy: doc.scrollWidth - doc.clientWidth,
-        culprits,
-      },
-      "A página tem rolagem horizontal. É intencional (carrossel full-bleed) ou algum elemento está estourando?",
-    );
+    // A scoped re-audit should not re-report a pre-existing document overflow
+    // unless something in the dirty subtrees is a culprit.
+    if (!scoped || culprits.length > 0) {
+      emit(
+        "document-horizontal-overflow",
+        "major",
+        0.93,
+        doc,
+        {
+          scrollWidth: doc.scrollWidth,
+          clientWidth: doc.clientWidth,
+          overflowingBy: doc.scrollWidth - doc.clientWidth,
+          culprits,
+        },
+        "A página tem rolagem horizontal. É intencional (carrossel full-bleed) ou algum elemento está estourando?",
+      );
+    }
   }
 
   // ---------- high contrast deductions ----------
@@ -1342,6 +1424,8 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     layout,
     meta: {
       elementsScanned: elements.length,
+      totalElements: all.length,
+      scopes: scopeInfo,
       durationMs: Date.now() - started,
       viewportWidth: vw,
       viewportHeight: vh,

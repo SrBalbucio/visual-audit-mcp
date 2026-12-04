@@ -72,3 +72,27 @@ descobre as rotas do próprio site e varre tudo.
 
 Custo: ~3s por rota sequencial, dividido pela concorrência. Rode `dryRun` primeiro para saber no
 que vai gastar.
+
+## HMR / re-audit incremental
+
+`visual_audit({ keepOpen: true })` mantém o browser context vivo. Depois de editar um componente
+(Vite/React Fast Refresh aplica no lugar), chame `visual_reaudit`:
+
+```jsonc
+{ "scopes": ["#checkout"] }  // explícito
+{}                            // usa as raízes que o MutationObserver marcou como sujas
+```
+
+- A varredura roda em 1 passe, condição `default`, nas mesmas viewports do baseline.
+- O resultado é um delta (`new`, `changed`, `resolved`, `persisting`) e uma nova `sessionId` para
+  `visual_describe`.
+- O coletor inclui o pai e os irmãos adjacentes do escopo, então overlap/off-screen na borda não
+  desaparece só porque o irmão não estava na lista.
+- `visual_reaudit` sem `scopes` só funciona com uma página live; sem live, passe `scopes` e ele
+  recarrega uma vez.
+- `keepOpen` só vale para `conditions: ["default"]`; pseudo-i18n/text-zoom mutam o documento e
+  precisam de reload.
+- O escopo automático é heurístico: HMR que só troca texto/atributo pode não marcar dirty — passe
+  `scopes` explícito nesse caso.
+- A identidade do finding é regra + seletor + condição. Substituir um elemento mantendo o mesmo
+  seletor pode aparecer como `changed`, não como `new`. `resolved` é best-effort sobre o DOM atual.

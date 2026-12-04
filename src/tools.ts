@@ -12,6 +12,9 @@ import { recheckFindings } from "./recheck.js";
 import { lintSuppressions, loadCache, loadSidecar, saveSidecar } from "./suppress.js";
 import { latestSessionFromDisk, loadSession, saveSession, MAX_SESSIONS } from "./sessions.js";
 import { runDoctor } from "./doctor.js";
+import { reauditScopes, type ReauditReport } from "./incremental.js";
+import { drainDirty } from "./probes/runtime.js";
+import type { OpenedPage } from "./driver/session.js";
 
 export interface ServerState {
   cfg: Config;
@@ -19,6 +22,8 @@ export interface ServerState {
   sessions: Map<string, AuditResult>;
   /** Most recent session CREATED in this process, not merely viewed. */
   lastSessionId?: string | null;
+  /** Page kept alive by visual_audit keepOpen:true for HMR re-audits. */
+  live?: { opened: OpenedPage; sessionId: string; url: string } | null;
 }
 
 type Content =
@@ -77,6 +82,69 @@ export function latestSession(state: ServerState, sessionId?: string): AuditResu
   if (values.length > 0) return values[values.length - 1];
 
   throw new Error("No audit session in memory. Run visual_audit first.");
+}
+
+async function closeLive(state: ServerState): Promise<void> {
+  const live = state.live;
+  state.live = null;
+  if (live) await live.opened.close().catch(() => {});
+}
+
+export interface ReauditArgs {
+  sessionId?: string;
+  scopes?: string[];
+  mode?: "fast" | "deep";
+  rules?: string[];
+  maxFindings?: number;
+}
+
+export interface ReauditNote {
+  baselineSessionId: string;
+  live: boolean;
+  note: string;
+}
+
+export async function reaudit(
+  state: ServerState,
+  args: ReauditArgs,
+): Promise<ReauditReport | ReauditNote> {
+  const baselineId = args.sessionId ?? state.live?.sessionId;
+  const baseline = latestSession(state, baselineId);
+  const live =
+    state.live && state.live.sessionId === baseline.sessionId && !state.live.opened.page.isClosed()
+      ? state.live
+      : null;
+
+  let scopes = (args.scopes ?? []).map((scope) => scope.trim()).filter(Boolean);
+  let auto = false;
+  if (scopes.length === 0 && live) {
+    // Do not auto-detect on a page the user navigated away from: those
+    // mutations belong to a different route.
+    if (live.opened.page.url() === baseline.url) {
+      scopes = await live.opened.page.evaluate(drainDirty, true).catch(() => []);
+      auto = true;
+    }
+  }
+
+  if (scopes.length === 0) {
+    return {
+      baselineSessionId: baseline.sessionId,
+      live: Boolean(live),
+      note: auto
+        ? "No DOM changes since the baseline. Pass explicit scopes to force a scan."
+        : "Pass scopes, or run visual_audit with keepOpen:true and edit the page so dirty roots can be detected.",
+    };
+  }
+
+  const { audit, report } = await reauditScopes(state.cfg, baseline, {
+    scopes,
+    live: live?.opened ?? null,
+    mode: args.mode,
+    rules: args.rules ?? null,
+    maxFindings: args.maxFindings,
+  });
+  remember(state, audit);
+  return report;
 }
 
 /** Compact index: what the model sees before paying for any image. */
@@ -186,7 +254,8 @@ export function registerTools(server: McpServer, state: ServerState): void {
         "overlaps, occlusion, overflow, off-screen elements, contrast, zero-size content. " +
         "It does not decide what is a bug — each finding carries a question for you to answer. " +
         "Returns no images (use visual_describe for those). Reserved health: fast=1 pass and no info-level rules; " +
-        "deep=multiple passes, info-level rules, more viewports.",
+        "deep=multiple passes, info-level rules, more viewports. " +
+        "Set keepOpen:true to keep the page alive for visual_reaudit after an HMR edit.",
       inputSchema: {
         url: z
           .string()
@@ -220,10 +289,28 @@ export function registerTools(server: McpServer, state: ServerState): void {
           )
           .optional()
           .describe("Override the derived viewport matrix. Omit to derive it from CSS breakpoints."),
+        keepOpen: z
+          .boolean()
+          .optional()
+          .describe(
+            "Keep the browser context alive so visual_reaudit can scan changed subtrees after HMR. Default false. " +
+              "Only valid with the default rendering condition; the page stays open until the next audit or server shutdown.",
+          ),
       },
     },
     async (args) => {
+      const conditions = args.conditions && args.conditions.length ? args.conditions : state.cfg.conditions;
+      if (args.keepOpen && conditions.some((condition) => condition !== "default")) {
+        return fail(
+          new Error(
+            "keepOpen only supports the default rendering condition. Run without keepOpen for pseudo-i18n/text-zoom.",
+          ),
+        );
+      }
+
+      let opened: OpenedPage | null = null;
       try {
+        if (!args.keepOpen) await closeLive(state);
         const result = await runAudit(state.cfg, {
           url: args.url,
           mode: args.mode,
@@ -234,10 +321,21 @@ export function registerTools(server: McpServer, state: ServerState): void {
           viewports: args.viewports
             ? args.viewports.map((v) => ({ width: v.width, height: v.height, dpr: v.dpr ?? 1, label: v.label ?? `w${v.width}` }))
             : "auto",
+          keepOpen: args.keepOpen,
+          onOpened: (page) => {
+            opened = page;
+          },
         });
         remember(state, result);
-        return { content: [json(toIndex(result))] };
+        if (args.keepOpen && opened) {
+          await closeLive(state);
+          state.live = { opened, sessionId: result.sessionId, url: result.url };
+        }
+        const payload = toIndex(result) as Record<string, unknown>;
+        payload.live = Boolean(state.live && state.live.sessionId === result.sessionId);
+        return { content: [json(payload)] };
       } catch (err) {
+        if (opened) await (opened as OpenedPage).close().catch(() => {});
         return fail(err);
       }
     },
@@ -331,6 +429,39 @@ export function registerTools(server: McpServer, state: ServerState): void {
         const session = latestSession(state, args.sessionId);
         const result = await recheckFindings(state.cfg, session, args.findingIds);
         return { content: [json(result)] };
+      } catch (err) {
+        return fail(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------- reaudit
+  server.registerTool(
+    "visual_reaudit",
+    {
+      title: "Re-audit only the subtrees changed since the baseline",
+      description:
+        "Incremental HMR loop: scans only the CSS subtrees you pass (or the dirty roots recorded in the " +
+        "live page), then diffs against the baseline session. Run visual_audit with keepOpen:true first " +
+        "to keep the page alive across edits; without a live page it reloads once. Returns new, changed, " +
+        "resolved and persisting findings, plus a new sessionId for visual_describe.",
+      inputSchema: {
+        sessionId: z
+          .string()
+          .optional()
+          .describe("Baseline session. Defaults to the live session, then the most recent."),
+        scopes: z
+          .array(z.string())
+          .optional()
+          .describe("CSS selectors of the changed subtrees. Omit to use the roots HMR touched in the live page."),
+        mode: z.enum(["fast", "deep"]).optional().describe("Default from the baseline. One pass either way."),
+        rules: z.array(z.string()).optional().describe("Restrict to specific rules."),
+        maxFindings: z.number().int().min(1).max(500).optional().describe("Budget for the scoped scan."),
+      },
+    },
+    async (args) => {
+      try {
+        return { content: [json(await reaudit(state, args))] };
       } catch (err) {
         return fail(err);
       }
