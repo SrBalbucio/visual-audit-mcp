@@ -88,11 +88,12 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 - Findings são observações; nenhuma regra declara sozinha que algo é bug.
 - Supressão nunca chega em produção: plugin Babel remove, guard de build falha, e há teste para os dois.
 - Crawl agrega defeitos entre rotas; `compare` separa divergência de layout do ruído de engine.
+- Oclusão por overlay fixo é re-testada após scroll: `info` se o controle fica clicável, `critical` se
+  continua coberto.
 - Página que não renderizou nunca é reportada como limpa (`page-not-rendered`).
 
 **Fora de escopo (fica para 1.1+)**
 
-- Oclusão por overlay fixo verificada com scroll (hoje é `info`, não `critical`).
 - Firefox sem CDP: funciona, mas sem `arquivo:linha` e sem leitura de stylesheet cross-origin.
 - Crawl de SPA por `pushState` sem `<a href>` — use `routes`.
 - Baseline temporal (diff da mesma engine ao longo do tempo).

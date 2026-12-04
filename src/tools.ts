@@ -139,6 +139,8 @@ function evidenceBrief(f: Finding): Record<string, unknown> | undefined {
   };
   return {
     overlayByDesign: f.evidence.overlayByDesign === true,
+    scrollTest: f.evidence.scrollTest ?? null,
+    scrollTestBlock: f.evidence.scrollTestBlock ?? null,
     coverer: refBrief(f.evidence.coverer),
     covererPosition: f.evidence.covererPosition ?? null,
     overlayRoot: refBrief(f.evidence.overlayRoot),

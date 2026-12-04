@@ -847,6 +847,94 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
 
   // ---------- rule: interactive element occluded ----------
 
+  /**
+   * A fixed/sticky bar may be a mobile action bar: scrolling the control clear
+   * of it is enough. Try the three positions a user can reach (center, top,
+   * bottom) and report whether the control becomes hit-testable. Every scroll
+   * is restored, and a position that only works by scrolling an overflow
+   * hidden/clip ancestor is rejected because a real user cannot reach it.
+   */
+  const canScrollClear = (
+    el: Element,
+  ): { status: "clearable" | "still-occluded"; block: ScrollLogicalPosition | null } => {
+    const doc = (document.scrollingElement || document.documentElement) as Element;
+    const htmlStyle = styleOf(document.documentElement);
+    const bodyStyle = document.body ? styleOf(document.body) : htmlStyle;
+    const docY =
+      htmlStyle.overflowY !== "hidden" &&
+      htmlStyle.overflowY !== "clip" &&
+      bodyStyle.overflowY !== "hidden" &&
+      bodyStyle.overflowY !== "clip";
+    const docX =
+      htmlStyle.overflowX !== "hidden" &&
+      htmlStyle.overflowX !== "clip" &&
+      bodyStyle.overflowX !== "hidden" &&
+      bodyStyle.overflowX !== "clip";
+
+    const saved: Array<{ el: Element; top: number; left: number; userY: boolean; userX: boolean }> = [];
+    let p: Element | null = el;
+    while (p) {
+      const s = styleOf(p);
+      const isDoc = p === doc;
+      saved.push({
+        el: p,
+        top: p.scrollTop,
+        left: p.scrollLeft,
+        userY: isDoc ? docY : s.overflowY === "auto" || s.overflowY === "scroll",
+        userX: isDoc ? docX : s.overflowX === "auto" || s.overflowX === "scroll",
+      });
+      p = p.parentElement;
+    }
+    if (!saved.some((entry) => entry.el === doc)) {
+      saved.push({ el: doc, top: doc.scrollTop, left: doc.scrollLeft, userY: docY, userX: docX });
+    }
+
+    const win = { x: window.scrollX, y: window.scrollY };
+    const blocks: ScrollLogicalPosition[] = ["center", "start", "end"];
+
+    try {
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        try {
+          el.scrollIntoView({ block, inline: "nearest", behavior: "instant" as ScrollBehavior });
+        } catch {
+          continue;
+        }
+
+        let reachable = true;
+        for (let s = 0; s < saved.length; s++) {
+          const entry = saved[s];
+          const movedY = entry.el.scrollTop !== entry.top;
+          const movedX = entry.el.scrollLeft !== entry.left;
+          if ((movedY && !entry.userY) || (movedX && !entry.userX)) {
+            reachable = false;
+            break;
+          }
+        }
+        if (!reachable) continue;
+
+        const r = rectOf(el);
+        if (r.width < 1 || r.height < 1) continue;
+        const cx = r.x + r.width / 2;
+        const cy = r.y + r.height / 2;
+        if (cx < 0 || cy < 0 || cx >= vw || cy >= vh) continue;
+        const hit = document.elementFromPoint(cx, cy);
+        if (hit && (hit === el || el.contains(hit) || hit.contains(el))) {
+          return { status: "clearable", block };
+        }
+      }
+      return { status: "still-occluded", block: null };
+    } finally {
+      // Restore outermost first; an inner scroller's range is unaffected.
+      for (let i = saved.length - 1; i >= 0; i--) {
+        const entry = saved[i];
+        if (entry.el.scrollTop !== entry.top) entry.el.scrollTop = entry.top;
+        if (entry.el.scrollLeft !== entry.left) entry.el.scrollLeft = entry.left;
+      }
+      window.scrollTo({ left: win.x, top: win.y, behavior: "instant" as ScrollBehavior });
+    }
+  };
+
   const interactive = document.querySelectorAll(INTERACTIVE);
   for (let i = 0; i < interactive.length && i < 600; i++) {
     const el = interactive[i];
@@ -889,14 +977,15 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
     }
     const overlayByDesign = overlayRoot !== null;
 
-    // A fixed/sticky bar covering content is how mobile action bars work: the
-    // page reserves bottom padding and the user scrolls the control clear. That
-    // is not the same as an element permanently buried under normal-flow
-    // content, so it must not carry the same severity.
+    // A fixed/sticky bar may be an action bar the user can scroll past. Only
+    // call it a defect when scrolling does not make the control clickable.
+    const scrollTest = overlayByDesign ? canScrollClear(el) : null;
+    const clearable = scrollTest?.status === "clearable";
+
     emit(
       "interactive-occluded",
-      overlayByDesign ? "info" : "critical",
-      overlayByDesign ? 0.5 : 0.8,
+      clearable ? "info" : "critical",
+      clearable ? 0.5 : 0.8,
       el,
       {
         coverer: toRef(hit),
@@ -905,11 +994,15 @@ export async function collectInPage(options: CollectorOptions): Promise<Collecto
         overlayRoot: overlayRoot ? toRef(overlayRoot) : null,
         overlayRootPosition,
         overlayByDesign,
+        scrollTest: scrollTest?.status ?? null,
+        scrollTestBlock: scrollTest?.block ?? null,
         bbox: b,
       },
-      overlayByDesign
-        ? `Um elemento ${overlayRootPosition} cobre este controle na posição atual. Verifique se ele pode ser rolado para fora da barra; se não puder, é um bug.`
-        : "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
+      clearable
+        ? `Um elemento ${overlayRootPosition} cobre este controle na posição atual, mas ele fica clicável ao rolar. A barra é intencional?`
+        : overlayByDesign
+          ? `Mesmo rolando o controle para fora da barra ${overlayRootPosition}, ele continua coberto. O usuário consegue clicar?`
+          : "Outro elemento está por cima do centro deste controle interativo. O usuário consegue clicar nele?",
     );
   }
 

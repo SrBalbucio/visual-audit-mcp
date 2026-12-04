@@ -21,6 +21,10 @@
   `.visual-audit/sessions/` (as 64 mais recentes; estado local da máquina), e `visual_describe`,
   `visual_recheck` e `visual_apply` recuperam do disco quando a memória do processo não tem a
   sessão. `visual_apply` continua sem tocar nos arquivos-fonte.
+- **Oclusão por overlay fixo verificada com scroll.** Quando o cobridor está sob um ancestral
+  `fixed`/`sticky`, o coletor rola o controle até centro/topo/base, re-testa `elementFromPoint` e
+  restaura a posição. `scrollTest: "clearable"` continua `info`; `"still-occluded"` vira `critical`.
+  O triage passa a apresentar evidência, bbox e pergunta da pior severidade entre viewports.
 
 ## 1.2.1
 

@@ -21,9 +21,11 @@ import { crawl } from "../crawl.js";
 import { applyFix } from "../apply.js";
 import { disposeBrowser, openPage } from "../driver/session.js";
 import { applyPseudoLocale } from "../probes/conditions.js";
+import { collectInPage } from "../probes/inpage.js";
 import { latestSession, remember, toIndex, type ServerState } from "../tools.js";
 import { sessionDir } from "../sessions.js";
-import type { Viewport } from "../types.js";
+import { triage } from "../triage.js";
+import type { RawFinding, Viewport } from "../types.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -147,6 +149,7 @@ async function main(): Promise<void> {
   check("a fixed/sticky ancestor of the coverer is classified as an overlay", () => {
     assert.ok(overlay, `got: ${occlusion.findings.map((f) => f.element.selector).join(", ") || "nothing"}`);
     assert.equal(overlay?.evidence.overlayByDesign, true);
+    assert.equal(overlay?.evidence.scrollTest, "clearable");
     assert.equal(overlay?.severity, "info");
     const root = overlay?.evidence.overlayRoot as { selector?: string; classes?: string[] } | null;
     assert.ok(root?.classes?.includes("fixed-bar"), `overlayRoot = ${JSON.stringify(root)}`);
@@ -163,11 +166,67 @@ async function main(): Promise<void> {
   check("the index exposes overlayByDesign and the coverer", () => {
     const brief = indexedOverlay?.evidenceBrief as Record<string, unknown> | undefined;
     assert.equal(brief?.overlayByDesign, true);
+    assert.equal(brief?.scrollTest, "clearable");
     const root = brief?.overlayRoot as { classes?: string[] } | null;
     assert.ok(root?.classes?.includes("fixed-bar"), `overlayRoot = ${JSON.stringify(root)}`);
     const coverer = brief?.coverer as { selector?: string } | null;
     assert.ok(coverer?.selector, "coverer selector missing");
   });
+
+  const scrollPage = await openPage(config, { width: 1024, height: 600, dpr: 1, label: "scroll-test" });
+  try {
+    await scrollPage.page.setContent(
+      "<!doctype html><html><body style=\"margin:0\">" +
+        '<div style="height:2000px"></div>' +
+        '<button id="clearable" style="position:absolute;top:500px;left:20px;width:200px;height:60px">Comprar</button>' +
+        '<div style="position:fixed;left:0;right:0;bottom:0;height:140px;background:#eee">' +
+        '<span style="display:block;height:100%"></span></div>' +
+        "</body></html>",
+    );
+    const clearableRun = await scrollPage.page.evaluate(collectInPage, {
+      maxElements: 4000,
+      includeInfo: true,
+      rules: ["interactive-occluded"],
+      condition: "default",
+    });
+    const clearableFinding = clearableRun.findings.find((f) => f.element.id === "clearable");
+    const clearableScrollY = await scrollPage.page.evaluate(() => window.scrollY);
+    check("a fixed bar is info when the control becomes clickable after scrolling", () => {
+      assert.ok(clearableFinding, "clearable control was not reported");
+      assert.equal(clearableFinding?.severity, "info");
+      assert.equal(clearableFinding?.evidence.overlayByDesign, true);
+      assert.equal(clearableFinding?.evidence.scrollTest, "clearable");
+    });
+    check("the scroll test restores the page position", () => {
+      assert.equal(clearableScrollY, 0);
+    });
+
+    await scrollPage.page.setContent(
+      "<!doctype html><html><body style=\"margin:0\">" +
+        '<button id="covered" style="position:absolute;top:100px;left:20px;width:200px;height:60px">Comprar</button>' +
+        '<div style="position:fixed;inset:0;background:rgba(0,0,0,0.2)"></div>' +
+        "</body></html>",
+    );
+    const coveredRun = await scrollPage.page.evaluate(collectInPage, {
+      maxElements: 4000,
+      includeInfo: true,
+      rules: ["interactive-occluded"],
+      condition: "default",
+    });
+    const coveredFinding = coveredRun.findings.find((f) => f.element.id === "covered");
+    const coveredScrollY = await scrollPage.page.evaluate(() => window.scrollY);
+    check("a control still covered after scrolling is critical", () => {
+      assert.ok(coveredFinding, "covered control was not reported");
+      assert.equal(coveredFinding?.severity, "critical");
+      assert.equal(coveredFinding?.evidence.overlayByDesign, true);
+      assert.equal(coveredFinding?.evidence.scrollTest, "still-occluded");
+    });
+    check("the scroll test restores the page after a failed attempt", () => {
+      assert.equal(coveredScrollY, 0);
+    });
+  } finally {
+    await scrollPage.close();
+  }
 
   check("every finding carries a question for the model", () => {
     for (const f of geometry.findings) {
@@ -197,6 +256,49 @@ async function main(): Promise<void> {
 
   check("suppressed observations are counted, not silently dropped", () => {
     assert.ok(geometry.stats.suppressed > 0, `stats.suppressed = ${geometry.stats.suppressed}`);
+  });
+
+  const baseRaw: RawFinding = {
+    rule: "interactive-occluded",
+    severity: "info",
+    confidence: 0.5,
+    element: {
+      selector: "#triaged",
+      tag: "button",
+      id: "triaged",
+      classes: [],
+      testId: null,
+      component: null,
+      source: null,
+      text: null,
+    },
+    bbox: { x: 0, y: 0, width: 100, height: 40 },
+    evidence: { scrollTest: "clearable" },
+    question: "clearable question",
+    suppression: null,
+  };
+  const triaged = triage(
+    [
+      { raw: baseRaw, viewport: { width: 1024, height: 900, label: "w1024" }, condition: "default", pass: 1 },
+      {
+        raw: {
+          ...baseRaw,
+          severity: "critical",
+          evidence: { scrollTest: "still-occluded" },
+          question: "still-occluded question",
+        },
+        viewport: { width: 375, height: 900, label: "w375" },
+        condition: "default",
+        pass: 1,
+      },
+    ],
+    { passes: 1, maxFindings: 10, sidecar: [] },
+  );
+  check("triage presents the evidence from the worst severity", () => {
+    assert.equal(triaged.findings.length, 1);
+    assert.equal(triaged.findings[0]?.severity, "critical");
+    assert.equal(triaged.findings[0]?.evidence.scrollTest, "still-occluded");
+    assert.equal(triaged.findings[0]?.atViewport.width, 375);
   });
 
   // ------------------------------------------------------- session persistence

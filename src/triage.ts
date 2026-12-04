@@ -143,9 +143,17 @@ export function triage(
     const first = group.entries[0];
     let severity: Severity = first.raw.severity;
     let confidence = first.raw.confidence;
+    // When the same observation has different severities across viewports,
+    // present the bbox/evidence/question from the worst one: the finding is
+    // already ranked by that severity. Choosing a representative is ordering,
+    // not judgement.
+    let representative = first;
     for (const e of group.entries) {
       severity = worse(severity, e.raw.severity);
       confidence = Math.max(confidence, e.raw.confidence);
+      if (SEVERITY_ORDER.indexOf(e.raw.severity) > SEVERITY_ORDER.indexOf(representative.raw.severity)) {
+        representative = e;
+      }
     }
 
     let maxPasses = 0;
@@ -166,11 +174,11 @@ export function triage(
       confidence: Math.round(confidence * 100) / 100,
       reproduced: `${maxPasses}/${opts.passes}`,
       stable,
-      element: first.raw.element,
-      bbox: first.raw.bbox,
-      atViewport: { width: first.viewport.width, height: first.viewport.height },
-      evidence: first.raw.evidence,
-      question: first.raw.question,
+      element: representative.raw.element,
+      bbox: representative.raw.bbox,
+      atViewport: { width: representative.viewport.width, height: representative.viewport.height },
+      evidence: representative.raw.evidence,
+      question: representative.raw.question,
       condition: first.condition,
       conditionLabel: CONDITION_LABEL[first.condition] ?? first.condition,
       viewportLabels: labels.sort(),

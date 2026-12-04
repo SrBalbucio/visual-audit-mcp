@@ -58,8 +58,6 @@ controla nativas e `font-family: system-ui`; para o bug de `-webkit-fill-availab
 
 ## O que ainda não foi resolvido
 
-- Oclusão por overlay fixo não verifica se o elemento pode ser rolado para fora. A solução correta
-  é rolar até ele e re-testar `elementFromPoint` — hoje seria `info` de qualquer jeito.
 - `visual_inspect` não encontra `arquivo:linha` para CSS injetado como `<style>` por bundlers
   (Vite), mesmo no Chromium. Os nomes de token no computed style frequentemente bastam.
 - O budget padrão do crawl (15 por rota) subestima `cluster.instances` em páginas com muitos

@@ -13,7 +13,7 @@ Lembre: um finding é **observação**, não veredito.
 | `zero-size-with-content` | critical | Conteúdo em caixa de 0×N ou N×0 |
 | `overflow-clipped` | major | `overflow:hidden` cortando conteúdo maior |
 | `overlap-static-siblings` | major | Irmãos em fluxo normal (`position:static`) sobrepostos |
-| `interactive-occluded` | critical / info | `elementFromPoint` acerta outro elemento; se o cobridor está sob um ancestral `fixed`/`sticky`, vira `overlayByDesign` (info) |
+| `interactive-occluded` | critical / info | `elementFromPoint` acerta outro elemento; overlay `fixed`/`sticky` é re-testado após scroll (`clearable` = info, `still-occluded` = critical) |
 | `element-offscreen` | major | Elemento inteiramente fora da viewport, fora de scroller |
 | `document-horizontal-overflow` | major | Rolagem horizontal, com os culpados |
 | `text-truncated` | info | Ellipsis / line-clamp escondendo texto |

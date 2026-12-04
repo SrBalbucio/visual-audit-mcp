@@ -94,8 +94,9 @@ Before classifying, look at what the finding actually measured:
 - `cluster.instances` — one cause, many elements. Fix the component, not the element.
 - `gradientOrImage: true` — contrast is **estimated** (the background is not a flat colour).
   Say so; don't call it a definite failure.
-- `overlayByDesign: true` — the coverer is `fixed`/`sticky`. Usually a mobile action bar the user
-  can scroll past. Verify before reporting.
+- `overlayByDesign: true` — the coverer sits under a `fixed`/`sticky` ancestor. `scrollTest:
+  "clearable"` means the control becomes clickable after scrolling (usually an action bar);
+  `"still-occluded"` means it remains covered and is a real bug.
 - `iconLike: true` — an icon font ligature, judged at 3:1 as a UI component, not 4.5:1 as text.
 - `signals` — console errors, hydration warnings, layout shifts, elements that appeared and were
   removed within 500ms. These are not findings, and they are often the real problem.
