@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - **Contraste sobre fundos modernos.** O fundo efetivo agora é composto pela cadeia real de
   ancestrais, inclusive alfa, em vez de achatado sobre branco. Espaços de cor que o parser não
@@ -40,6 +40,12 @@
 - **`AuditResult.conditions` e `AuditResult.rules`** passam a registrar a matriz de condições e o
   filtro de regras realmente usados; sessões antigas derivam as condições das findings e assumem
   todas as regras.
+- **Atribuição de origem para Tailwind/CSS-in-JS.** `visual_describe` e `visual_inspect` incluem
+  `usage`: candidatos `arquivo:linha` encontrados varrendo o projeto pelas classes, id, `data-testid`
+  e componente do elemento (markup priorizado, orçamento de 3000 arquivos/24MB, 3 por token). No
+  Chromium, `visual_inspect` resolve source maps de CSS (`sourceMap: true` + `generatedSource`) e
+  expõe `element.component`/`element.source` do fiber do React. É um candidato, não a linha exata do
+  JSX.
 
 ## 1.2.1
 

@@ -1,7 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Config, EngineId } from "./types.js";
 import { openPage } from "./driver/session.js";
 import { waitQuiet } from "./driver/determinism.js";
 import { resolveUrl } from "./audit.js";
+import { hitsForElement, scanSources, tokensForElement, type SourceHit } from "./source-scan.js";
+import { loadSourceMap, originalPositionFor } from "./source-map.js";
 
 /**
  * "Why does this element look like this?"
@@ -22,6 +27,8 @@ export interface InspectOptions {
   properties?: string[];
   viewport?: { width: number; height: number };
   engine?: EngineId;
+  /** Project root for class/id/component source attribution. */
+  projectRoot?: string;
 }
 
 interface Declaration {
@@ -35,6 +42,9 @@ interface MatchedRule {
   selector: string;
   origin: string;
   source: { file: string; line: number; column: number } | null;
+  /** Generated stylesheet location when a source map remapped `source`. */
+  generatedSource?: { file: string; line: number; column: number } | null;
+  sourceMap?: boolean;
   matchedSelectors: string[];
   declarations: Declaration[];
 }
@@ -63,6 +73,9 @@ export interface InspectResult {
     tag: string;
     id: string | null;
     classes: string[];
+    testId: string | null;
+    component: string | null;
+    source: { file: string; line: number; column?: number } | null;
     text: string | null;
     bbox: { x: number; y: number; width: number; height: number };
     scrollWidth: number;
@@ -74,14 +87,16 @@ export interface InspectResult {
   inlineStyle: string | null;
   matched: MatchedRule[];
   ancestors: Array<{ selector: string; color: string; backgroundColor: string; fontSize: string }>;
+  /** Candidate usage sites for this element's classes/id/test-id/component. */
+  usage: SourceHit[];
+  usageNote: string;
   matchedTotal: number;
   truncated: boolean;
   hint: string;
 }
 
 /** CSSOM fallback: no source locations, but the same rules and declarations. */
-function collectByCssom(selector: string): { matched: MatchedRule[]; inlineStyle: string | null } | null {
-  const el = document.querySelector(selector);
+function collectByCssom(selector: string): { matched: MatchedRule[]; inlineStyle: string | null } | null {  const el = document.querySelector(selector);
   if (!el) return null;
 
   const parseDeclarations = (cssText: string): Declaration[] => {
@@ -138,6 +153,69 @@ function collectByCssom(selector: string): { matched: MatchedRule[]; inlineStyle
   return { matched, inlineStyle: (el as HTMLElement).style?.cssText || null };
 }
 
+interface SheetInfo {
+  sourceURL: string;
+  sourceMapURL: string;
+  isInline: boolean;
+}
+
+function displaySource(url: string, projectRoot?: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "file:") return fileURLToPath(parsed);
+    if (projectRoot && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+      const relative = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
+      const candidate = path.resolve(projectRoot, relative);
+      const rootPath = path.resolve(projectRoot);
+      if ((candidate === rootPath || candidate.startsWith(rootPath + path.sep)) && fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+async function resolveCssSource(
+  client: any,
+  styleSheetId: string,
+  info: SheetInfo,
+  range: { startLine?: number; startColumn?: number } | undefined,
+  pageUrl: string,
+  projectRoot: string | undefined,
+  mapUrlCache: Map<string, string | null>,
+): Promise<{ file: string; line: number; column: number } | null> {
+  if (!range) return null;
+
+  let mapUrl = info.sourceMapURL;
+  if (!mapUrl) {
+    if (mapUrlCache.has(styleSheetId)) {
+      mapUrl = mapUrlCache.get(styleSheetId) ?? "";
+    } else {
+      const text = await client.send("CSS.getStyleSheetText", { styleSheetId }).catch(() => null);
+      const match = text?.text ? String(text.text).match(/\/\*[#@]\s*sourceMappingURL=([^*\s]+)\s*\*\//) : null;
+      mapUrl = match ? match[1].trim() : "";
+      mapUrlCache.set(styleSheetId, mapUrl || null);
+    }
+  }
+  if (!mapUrl) return null;
+
+  const base = info.sourceURL || (info.isInline ? pageUrl : "");
+  let absolute: string;
+  try {
+    absolute = new URL(mapUrl, base || pageUrl).href;
+  } catch {
+    return null;
+  }
+
+  const map = await loadSourceMap(absolute);
+  if (!map) return null;
+  const original = originalPositionFor(map, range.startLine ?? 0, range.startColumn ?? 0);
+  if (!original) return null;
+  return { file: displaySource(original.source, projectRoot), line: original.line, column: original.column };
+}
+
 export async function inspectElement(cfg: Config, options: InspectOptions): Promise<InspectResult> {
   const url = resolveUrl(options.url, cfg.baseUrl);
   const viewport = options.viewport ?? { width: 1440, height: 900 };
@@ -159,6 +237,8 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
     inlineStyle: null,
     matched: [],
     ancestors: [],
+    usage: [],
+    usageNote: "",
     matchedTotal: 0,
     truncated: false,
     hint: "",
@@ -205,10 +285,44 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
         depth += 1;
       }
 
+      const anyEl = el as any;
+      const fiberKey = Object.keys(anyEl).find(
+        (key) => key.startsWith("__reactFiber$") || key.startsWith("__reactInternalInstance$"),
+      );
+      let component: string | null = null;
+      let source: { file: string; line: number; column?: number } | null = null;
+      if (fiberKey) {
+        let fiber = anyEl[fiberKey];
+        let guard = 0;
+        while (fiber && guard++ < 60) {
+          const type = fiber.type;
+          if (!component && type) {
+            if (typeof type === "function") {
+              component = type.displayName || type.name || null;
+            } else if (typeof type === "object") {
+              const inner = type.render || type.type;
+              if (typeof inner === "function") component = inner.displayName || inner.name || null;
+              else if (type.displayName) component = type.displayName;
+            }
+          }
+          const debug = fiber._debugSource;
+          if (!source && debug && debug.fileName) {
+            source = { file: String(debug.fileName), line: Number(debug.lineNumber) || 0 };
+            if (debug.columnNumber != null) source.column = Number(debug.columnNumber);
+          }
+          if (component && source) break;
+          fiber = fiber.return;
+        }
+        if (component === "ForwardRef" || component === "Memo") component = null;
+      }
+
       return {
         tag: el.tagName.toLowerCase(),
         id: el.id || null,
         classes: typeof el.className === "string" ? el.className.split(/\s+/).filter(Boolean).slice(0, 8) : [],
+        testId: el.getAttribute("data-testid") || el.getAttribute("data-test-id") || null,
+        component,
+        source,
         text: (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 160) || null,
         bbox: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
         scrollWidth: node.scrollWidth ?? 0,
@@ -224,6 +338,9 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
       tag: detail.tag,
       id: detail.id,
       classes: detail.classes,
+      testId: detail.testId,
+      component: detail.component,
+      source: detail.source,
       text: detail.text,
       bbox: detail.bbox,
       scrollWidth: detail.scrollWidth,
@@ -231,6 +348,15 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
       scrollHeight: detail.scrollHeight,
       clientHeight: detail.clientHeight,
     };
+
+    const projectRoot = options.projectRoot ?? process.cwd();
+    const usageScan = scanSources(projectRoot, tokensForElement(element));
+    const usage = hitsForElement(element, usageScan.hits);
+    const usageNote =
+      (usage.length > 0
+        ? "Usage candidates found by scanning the project source for this element's classes/id/test-id/component; they are not guaranteed to be the exact JSX line."
+        : "No source token for this element was found in the project. The component may be generated, bundled, or outside projectRoot.") +
+      (usageScan.truncated ? " The source scan hit its file budget; results may be incomplete." : "");
 
     if (engine !== "chromium") {
       const raw = await page.evaluate(collectByCssom as any, options.selector).catch(() => null);
@@ -244,11 +370,14 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
         inlineStyle: fallback?.inlineStyle ?? null,
         matched,
         ancestors: detail.ancestors,
+        usage,
+        usageNote,
         matchedTotal: fallback?.matched.length ?? 0,
         truncated: (fallback?.matched.length ?? 0) > 40,
         note:
           `${engine} has no CDP, so rules were collected from the CSSOM: selectors and declarations are accurate, ` +
-          `but source line numbers and cross-origin stylesheets are unavailable. Run with engine:"chromium" for file:line.`,
+          `but source line numbers, CSS source maps and cross-origin stylesheets are unavailable. Run with ` +
+          `engine:"chromium" for file:line. Usage candidates still come from the project scan.`,
         hint:
           "If the computed value is not what you expect, look for a higher-specificity selector, a later source order, " +
           "or an !important declaration. Remember some of the cascade (UA styles, cross-origin sheets) may be missing here.",
@@ -256,10 +385,16 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
     }
 
     client = await page.context().newCDPSession(page);
-    const sheetUrls = new Map<string, string>();
+    const sheetInfo = new Map<string, SheetInfo>();
     client.on("CSS.styleSheetAdded", (event: any) => {
       const header = event?.header;
-      if (header?.styleSheetId) sheetUrls.set(header.styleSheetId, header.sourceURL || "");
+      if (header?.styleSheetId) {
+        sheetInfo.set(header.styleSheetId, {
+          sourceURL: header.sourceURL || "",
+          sourceMapURL: header.sourceMapURL || "",
+          isInline: Boolean(header.isInline),
+        });
+      }
     });
     await client.send("DOM.enable", {});
     await client.send("CSS.enable", {});
@@ -277,11 +412,13 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
         inlineStyle = (styles.inlineStyle?.cssText as string | undefined) ?? null;
         const raw = (styles.matchedCSSRules ?? []) as any[];
         matchedTotal = raw.length;
+        const sliced = raw.slice(0, 40);
 
-        matched = raw.slice(0, 40).map((entry) => {
+        matched = sliced.map((entry) => {
           const rule = entry.rule ?? {};
           const styleSheetId: string | undefined = rule.styleSheetId;
-          const file = styleSheetId ? sheetUrls.get(styleSheetId) ?? "" : "";
+          const info = styleSheetId ? sheetInfo.get(styleSheetId) : undefined;
+          const file = info?.sourceURL ?? "";
           const range = rule.style?.range;
           const source =
             file && range ? { file, line: (range.startLine ?? 0) + 1, column: (range.startColumn ?? 0) + 1 } : null;
@@ -309,6 +446,30 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
             declarations,
           };
         });
+
+        // CSS source maps: the CDP header often carries sourceMapURL. Map the
+        // generated rule position back to the original stylesheet when possible.
+        const mapUrlCache = new Map<string, string | null>();
+        for (let i = 0; i < sliced.length; i++) {
+          const rule = sliced[i].rule ?? {};
+          const styleSheetId: string | undefined = rule.styleSheetId;
+          if (!styleSheetId) continue;
+          const info = sheetInfo.get(styleSheetId);
+          if (!info) continue;
+          const original = await resolveCssSource(
+            client,
+            styleSheetId,
+            info,
+            rule.style?.range,
+            url,
+            options.projectRoot,
+            mapUrlCache,
+          );
+          if (!original) continue;
+          matched[i].generatedSource = matched[i].source;
+          matched[i].source = original;
+          matched[i].sourceMap = true;
+        }
       }
     }
 
@@ -320,10 +481,14 @@ export async function inspectElement(cfg: Config, options: InspectOptions): Prom
       inlineStyle,
       matched: matched.sort((a, b) => (a.origin === "user-agent" ? 1 : 0) - (b.origin === "user-agent" ? 1 : 0)),
       ancestors: detail.ancestors,
+      usage,
+      usageNote,
       matchedTotal,
       truncated: matchedTotal > 40,
       note:
-        "These are the rules that match. Which one wins is not decided here: check specificity, order and !important yourself.",
+        "These are the rules that match. Which one wins is not decided here: check specificity, order and !important yourself. " +
+        "sourceMap:true marks a rule remapped to its original stylesheet; generatedSource keeps the served CSS location. " +
+        "usage lists candidate project sites for the element's classes/id/test-id/component.",
       hint:
         "If the computed value is not what you expect, look for a rule with a higher-specificity selector, a later " +
         "source order, or an !important declaration. If it is inherited, check the ancestors chain.",

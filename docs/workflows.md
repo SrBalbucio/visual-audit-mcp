@@ -43,6 +43,24 @@ O alvo some e aparece `text-same-as-background` no mesmo elemento:
 
 `visual_apply` não escreve nos seus arquivos-fonte. Ele valida a hipótese; a edição do arquivo é sua.
 
+## Atribuição de origem (Tailwind/CSS-in-JS)
+
+O fiber do React só existe em dev builds e não cobre utilitários do Tailwind nem classes geradas por
+CSS-in-JS. Para esses casos:
+
+- **`visual_describe`** inclui `usage` por finding: candidatos `arquivo:linha` encontrados varrendo o
+  projeto pelas classes, `id`, `data-testid` e nome do componente do elemento. `usageScan` informa
+  quantos arquivos foram lidos e se o orçamento estourou.
+- **`visual_inspect`** adiciona `element.component`/`element.source` do fiber (quando existe) e
+  `usage` para o elemento inspecionado.
+- No Chromium, cada regra CSS pode vir com `sourceMap: true`; nesse caso `source` é o arquivo
+  **original** do source map e `generatedSource` guarda a localização do CSS servido.
+- A varredura prioriza markup (`.html`, `.jsx`, `.tsx`, `.vue`, `.svelte`, `.astro`, ...), depois
+  scripts e CSS. O resultado é limitado a 3 candidatos por token e cacheado por ~10s.
+- `usage` é **candidato**, não a linha exata do JSX. Uma classe pode aparecer em vários componentes;
+  classes geradas (`css-1x2y3z`) podem só existir no runtime. Nesses casos, use o componente do fiber
+  ou o `visual_inspect` da definição.
+
 ## Crawl
 
 Uma URL por chamada não cobre um app de 20 rotas: o modelo vai esquecer metade. `visual_crawl`

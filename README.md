@@ -69,8 +69,8 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 | Tool | Para quê |
 |---|---|
 | `visual_audit` | Renderiza a URL na matriz de viewports e devolve o índice ranqueado de findings. Sem imagens. |
-| `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento. É onde se gasta token. |
-| `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`. Não decide qual regra vence. |
+| `visual_describe` | Expande findings: evidência completa + crop PNG justo do elemento + candidatos de `usage` (arquivo:linha) para classes/id/componente no projeto. É onde se gasta token. |
+| `visual_inspect` | O "porquê": computed styles, box, cadeia de ancestrais e **toda regra CSS que casa**, com origem `arquivo:linha`, source maps de CSS e candidatos de uso. Não decide qual regra vence. |
 | `visual_compare` | Renderiza em dois engines (default chromium vs webkit) e reporta divergência de layout por elemento + findings que só existem em um deles. A mais cara: roda a auditoria duas vezes. |
 | `visual_crawl` | Descobre as rotas do próprio site (links, same-site, profundidade limitada), audita todas e **agrega defeitos entre rotas**. `dryRun:true` lista as rotas sem auditar. |
 | `visual_apply` | Testa uma hipótese de fix no browser (declarações CSS) e re-mede: o finding sumiu? criou outro? **Não escreve nos seus arquivos-fonte.** |
@@ -96,6 +96,8 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
   só as subárvores alteradas e devolve o delta contra o baseline.
 - Baseline temporal: salva uma sessão por nome (`visual_baseline save`) e compara depois
   (`compare`), com `new` / `resolved` / `changed` / `persisting`.
+- Atribuição de origem para Tailwind/CSS-in-JS: `usage` no describe/inspect (classes, id,
+  test-id, componente) e source maps de CSS no inspect.
 - Página que não renderizou nunca é reportada como limpa (`page-not-rendered`).
 
 **Fora de escopo (fica para 1.1+)**
@@ -109,7 +111,10 @@ renderizou, `page.rendered` vem `false` e há um sinal `page-not-rendered` dizen
 - Cross-engine suporta dois engines por vez (Chromium, WebKit, Firefox).
 - O crawl segue **links**, não um router. SPAs que só trocam estado por `history.pushState` sem
   `<a href>` não são descobertas — passe `routes` explicitamente nesse caso.
-- No WebKit/Firefox a atribuição de cascata não tem `arquivo:linha` (sem CDP).
+- No WebKit/Firefox a atribuição de cascata não tem `arquivo:linha` e não há source map de CSS
+  (sem CDP); os candidatos de `usage` continuam funcionando.
+- `usage` é heurístico: a varredura prioriza markup, tem orçamento de 3000 arquivos/24MB e pode não
+  achar classes geradas por CSS-in-JS.
 - Uma rota por chamada. Sem crawl, sem interação automática.
 - Contraste sobre gradiente/imagem é **estimado** — o finding fica com `confidence` baixa e um aviso.
 - `_debugSource` do React só existe em build de desenvolvimento.

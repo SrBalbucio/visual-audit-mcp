@@ -155,8 +155,19 @@ Without a live page, pass `scopes` and it reloads once. `keepOpen` only supports
 condition. Auto-detection sees structural DOM changes; a CSS-only HMR update may need explicit
 `scopes`.
 
-## Temporal baseline
+## Attribution
 
+- `element.component` / `element.source` come from the React fiber and only exist in dev builds.
+- `usage` (describe and inspect) lists candidate `file:line` sites found by scanning the project for
+  the element's classes, id, test-id and component name. Markup is prioritized, results are capped
+  (3 per token) and cached. Treat it as a lead, not the exact JSX line.
+- `visual_inspect` with `sourceMap: true` means the CSS rule was mapped back to its original
+  stylesheet; `generatedSource` keeps the served CSS location. WebKit/Firefox have no CDP, so no CSS
+  source-map remap.
+- CSS-in-JS generated class names (`css-1x2y3z`) often do not appear in source. Prefer the React
+  component source or inspect the styled definition.
+
+## Temporal baseline
 `visual_baseline` saves an audit under a name and compares a later run against it: `save` → edit or
 deploy → `compare`. `compare` without `sessionId` re-audits the baseline URL at the same
 engine/viewports/conditions/mode. The report returns `new` / `resolved` / `changed` / `persisting`
@@ -172,6 +183,7 @@ whole baseline look resolved.
 - Calling every `low-contrast` a bug. Many are brand choices or large-text exceptions — check
   `fontSizePx` and `bold` against the required ratio.
 - Treating `shifted` divergences, or a fixed-bar occlusion with `scrollTest: "clearable"`, as defects.
+- Treating a `usage` candidate as the exact JSX line. It is a source-scan lead, not a mapping.
 - Editing CSS to fix something, then running a full audit to check. Use `visual_recheck`, or
   `visual_reaudit` with the changed subtree when the page is live.
 - Suppressing to silence. A suppression without `why` and `until` is a deleted test.

@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import path from "node:path";
 import { z } from "zod";
 import type { AuditResult, Config, Finding } from "./types.js";
 import { ATTR_EXPECT, ATTR_IGNORE } from "./types.js";
@@ -23,6 +24,7 @@ import {
   saveBaseline,
 } from "./baseline.js";
 import { drainDirty } from "./probes/runtime.js";
+import { hitsForElement, scanSources, tokensForElement, type SourceHit } from "./source-scan.js";
 import type { OpenedPage } from "./driver/session.js";
 
 export interface ServerState {
@@ -290,7 +292,7 @@ function evidenceBrief(f: Finding): Record<string, unknown> | undefined {
   };
 }
 
-function toDetail(finding: Finding): unknown {
+function toDetail(finding: Finding, usage: SourceHit[] = []): unknown {
   return {
     id: finding.id,
     rule: finding.rule,
@@ -305,6 +307,7 @@ function toDetail(finding: Finding): unknown {
     condition: finding.condition,
     conditionLabel: finding.conditionLabel,
     evidence: finding.evidence,
+    usage,
     cluster: finding.cluster,
     suppression: finding.suppression,
     question: finding.question,
@@ -450,15 +453,22 @@ export function registerTools(server: McpServer, state: ServerState): void {
           };
         }
 
+        const projectRoot = state.configSource ? path.dirname(state.configSource) : process.cwd();
+        const usageScan = scanSources(projectRoot, selected.flatMap((finding) => tokensForElement(finding.element)));
         const crops = await captureCrops(state.cfg, session.url, selected, budget);
         const content: Content[] = [
           json({
             sessionId: session.sessionId,
             returned: selected.length,
             images: crops.filter((c) => c.png).length,
+            usageScan: { scannedFiles: usageScan.scannedFiles, truncated: usageScan.truncated },
             findings: selected.map((f) => {
               const crop = crops.find((c) => c.id === f.id);
-              return { ...(toDetail(f) as Record<string, unknown>), screenshotNote: crop?.note ?? null, clip: crop?.clip ?? null };
+              return {
+                ...(toDetail(f, hitsForElement(f.element, usageScan.hits)) as Record<string, unknown>),
+                screenshotNote: crop?.note ?? null,
+                clip: crop?.clip ?? null,
+              };
             }),
           }),
         ];
@@ -742,6 +752,7 @@ export function registerTools(server: McpServer, state: ServerState): void {
           properties: args.properties,
           viewport: args.viewport,
           engine: args.engine,
+          projectRoot: state.configSource ? path.dirname(state.configSource) : process.cwd(),
         });
         return { content: [json(result)] };
       } catch (err) {

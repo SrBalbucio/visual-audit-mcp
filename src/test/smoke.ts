@@ -441,13 +441,45 @@ async function main(): Promise<void> {
   });
 
   // ------------------------------------------------------------------ inspect
-  const inspected = await inspectElement(config, { url: broken, selector: ".invisible-text" });
+  const inspected = await inspectElement(config, { url: broken, selector: ".invisible-text", projectRoot: root });
   check("inspect returns the cascade with source locations", () => {
     assert.equal(inspected.found, true, inspected.note);
     assert.ok(inspected.matched.length > 0, "no matched rules");
     const withSource = inspected.matched.find((m) => m.source && m.source.line > 0);
     assert.ok(withSource, `no rule carried file:line: ${JSON.stringify(inspected.matched.slice(0, 2))}`);
     assert.equal(inspected.computed.color, "rgb(255, 255, 255)");
+  });
+
+  check("inspect attributes Tailwind/CSS-in-JS tokens to project source", () => {
+    assert.ok(
+      inspected.usage.some((hit) => hit.token === "invisible-text" && hit.file.endsWith("broken.html")),
+      JSON.stringify(inspected.usage),
+    );
+  });
+
+  const reactInspect = await inspectElement(config, {
+    url: reactMock,
+    selector: "#target",
+    projectRoot: root,
+  });
+  check("inspect returns the React component source for a CSS-in-JS/Tailwind element", () => {
+    assert.equal(reactInspect.element?.component, "CheckoutHeading");
+    assert.match(reactInspect.element?.source?.file ?? "", /Heading\.tsx$/);
+    assert.equal(reactInspect.element?.source?.line, 42);
+  });
+
+  const mappedInspect = await inspectElement(config, {
+    url: path.join(root, "fixtures", "sourcemap", "index.html"),
+    selector: ".mapped",
+    projectRoot: root,
+  });
+  check("inspect resolves a CSS source map to the original stylesheet", () => {
+    const rule = mappedInspect.matched.find((m) => m.selector.includes(".mapped"));
+    assert.ok(rule, `no .mapped rule: ${JSON.stringify(mappedInspect.matched.slice(0, 3))}`);
+    assert.equal(rule?.sourceMap, true);
+    assert.match(rule?.source?.file ?? "", /original\.scss$/);
+    assert.equal(rule?.source?.line, 10);
+    assert.ok(rule?.generatedSource?.file, "generated stylesheet location missing");
   });
 
   // ----------------------------------------------------------- webkit alone

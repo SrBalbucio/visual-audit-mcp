@@ -43,6 +43,8 @@ src/
   recheck.ts            loop de verificação pós-correção
   incremental.ts        re-audit por subárvore + delta de HMR
   baseline.ts           baseline temporal: save/list/drop + diff de sessões
+  source-scan.ts        varredura de classes/id/componente no projeto
+  source-map.ts         leitor mínimo de Source Map v3 para CSS
   doctor.ts             ambiente + guarda de produção
   config.ts             config + env
   driver/               sessão de browser, determinismo
@@ -59,7 +61,5 @@ fixtures/               páginas com bugs plantados
 
 ## Roadmap
 
-- **Tailwind / CSS-in-JS attribution** — hoje a origem vem do fiber do React em dev builds;
-  utilities do Tailwind precisam de source map próprio.
 - **Não vamos fazer**: auditoria passiva contínua anexada a toda resposta de tool. Viola a fronteira
   de "não ser meio de campo" e enche o contexto sem o modelo ter pedido.
