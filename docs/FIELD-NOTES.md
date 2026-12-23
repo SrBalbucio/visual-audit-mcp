@@ -62,3 +62,11 @@ controla nativas e `font-family: system-ui`; para o bug de `-webkit-fill-availab
   (Vite), mesmo no Chromium. Os nomes de token no computed style frequentemente bastam.
 - O budget padrão do crawl (15 por rota) subestima `cluster.instances` em páginas com muitos
   contrastes.
+- Watchdog de freeze/render-storm hoje protege só `runAudit` (canário de rAF + deadline em
+  `goto`/stabilize/collect). Falta aplicar o mesmo guarda-chuva em `inspect.ts`, `report.ts` e
+  `crawl.ts` (o helper já existe em `src/driver/watchdog.ts`).
+- Quando `render-storm` dispara, o signal traz frequência/contagem mas não identifica o componente
+  culpado. Follow-up: atravessar o fiber root do React (dev builds) para nomear o componente que
+  mais commita.
+- O contador de commits React e a medição de saturação rodam no passe de audit; falta cobrir a
+  rota `keepOpen`/re-audit incremental (live/HMR), onde um loop pode nascer depois do load inicial.
