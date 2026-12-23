@@ -196,7 +196,16 @@ export interface AuditResult {
 }
 
 export interface Signal {
-  kind: "console-error" | "layout-shift" | "flash" | "page-error" | "note" | "page-not-rendered";
+  kind:
+    | "console-error"
+    | "layout-shift"
+    | "flash"
+    | "page-error"
+    | "note"
+    | "page-not-rendered"
+    | "tab-frozen"
+    | "main-thread-saturated"
+    | "render-storm";
   message: string;
   element?: ElementRef | null;
   atMs?: number;

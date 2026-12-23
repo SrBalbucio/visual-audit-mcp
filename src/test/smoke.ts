@@ -949,6 +949,39 @@ async function main(): Promise<void> {
     assert.ok(sweep.clusters.some((c) => c.sampleText), "no cluster carried sample text");
   });
 
+  // -------------------------------------------------------- frozen main thread
+  const frozenStarted = Date.now();
+  const frozenRun = await runAudit(config, {
+    url: path.join(root, "fixtures", "loop-frozen.html"),
+    mode: "fast",
+    viewports: [vp(1024)],
+  });
+  const frozenMs = Date.now() - frozenStarted;
+
+  check("a frozen page does not hang the audit (returns with tab-frozen)", () => {
+    const signal = frozenRun.signals.find((sig) => sig.kind === "tab-frozen");
+    assert.ok(signal, `signals: ${frozenRun.signals.map((sig) => sig.kind).join(", ") || "none"}`);
+    assert.match(signal?.message ?? "", /main thread|frozen|loop/i);
+    assert.ok(frozenMs < 20_000, `audit took ${frozenMs}ms (should bail out well under timeout)`);
+  });
+
+  // --------------------------------------------------------- React render storm
+  const stormRun = await runAudit(config, {
+    url: path.join(root, "fixtures", "loop-storm.html"),
+    mode: "fast",
+    viewports: [vp(1024)],
+  });
+
+  check("a React update loop is reported as a render storm signal", () => {
+    const storm = stormRun.signals.find((sig) => sig.kind === "render-storm");
+    const saturated = stormRun.signals.find((sig) => sig.kind === "main-thread-saturated");
+    assert.ok(storm || saturated, `signals: ${JSON.stringify(stormRun.signals.map((s) => ({ kind: s.kind, msg: s.message })))}`);
+    if (storm) {
+      assert.match(storm.message, /commit|loop|re-render/i);
+      assert.ok((storm.value ?? 0) >= 10, `storm value too low: ${storm.value}`);
+    }
+  });
+
   // -------------------------------------------------------- empty page guard
   const emptyRun = await runAudit(config, {
     url: path.join(root, "fixtures", "empty.html"),

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: React render storm</title>
+    <style>
+      body { margin: 0; font-family: Arial, sans-serif; padding: 24px; background: #fff; color: #111; }
+      #count { font-variant-numeric: tabular-nums; }
+    </style>
+  </head>
+  <body>
+    <main id="root"></main>
+    <!-- Vendored React 18 UMD (pinned: 19 removed UMD builds). -->
+    <script src="./vendor/react.production.min.js"></script>
+    <script src="./vendor/react-dom.production.min.js"></script>
+    <script>
+      const e = React.createElement;
+      function Storm() {
+        const [n, setN] = React.useState(0);
+        React.useEffect(() => {
+          // Update loop: schedules a new state update on every commit, forever.
+          // This is the "setState in effect without a stable dep/guard" class.
+          const id = setInterval(() => setN((x) => x + 1), 0);
+          return () => clearInterval(id);
+        }, []);
+        return e(
+          "div",
+          null,
+          e("h1", null, "Render storm"),
+          e("p", { id: "count" }, "commits: " + n),
+        );
+      }
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(e(Storm));
+    </script>
+  </body>
+</html>

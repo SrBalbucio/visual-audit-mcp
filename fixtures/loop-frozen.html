@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>visual-audit fixture: frozen main thread</title>
+    <style>
+      body { margin: 0; font-family: Arial, sans-serif; padding: 24px; background: #fff; color: #111; }
+    </style>
+  </head>
+  <body>
+    <main id="app">
+      <h1>Page that freezes after load</h1>
+      <p id="status">loading...</p>
+    </main>
+    <script>
+      // Let the load event fire, then lock the main thread. A real-world version
+      // is a render/effect loop that never yields; this is the minimal reproducer.
+      window.addEventListener("load", function () {
+        document.getElementById("status").textContent = "freezing";
+        setTimeout(function () {
+          var t = Date.now();
+          // Block long enough that no animation frame can ever be delivered.
+          while (Date.now() - t < 60000) {}
+        }, 50);
+      });
+    </script>
+  </body>
+</html>
